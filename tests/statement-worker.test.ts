@@ -4,8 +4,9 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
 import { build } from "esbuild"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { StatementBusyError, StatementError } from "../server/importers"
+import { capInflation } from "../server/importers/inflate-cap"
 import { pdfReader, StatementReaderFault } from "../server/importers/pdf"
 
 // The statement worker as a release runs it: built from
@@ -215,6 +216,58 @@ describe("statement text", () => {
   })
 })
 
+describe("inflation cap", () => {
+  const native = globalThis.DecompressionStream
+  afterEach(() => {
+    globalThis.DecompressionStream = native
+  })
+
+  /** Inflates `size` bytes through the global; resolves with what came out. */
+  const inflate = async (size: number) => {
+    const stream = new DecompressionStream("deflate")
+    const writer = stream.writable.getWriter()
+    void writer
+      .write(deflateSync(Buffer.alloc(size)))
+      .then(() => writer.close())
+      .catch(() => undefined)
+    let out = 0
+    for await (const chunk of stream.readable) out += chunk.byteLength
+    return out
+  }
+  const pending = <T>(promise: Promise<T>) =>
+    Promise.race([promise, Promise.resolve("pending" as const)])
+
+  it("holds back one stream past half the budget", async () => {
+    const tripped = Promise.withResolvers<void>()
+    capInflation(1_000, tripped.resolve)
+    expect(await inflate(400)).toBe(400)
+    // 1 000 in all, within the budget, but 600 in one stream.
+    const held = inflate(600)
+    await tripped.promise
+    expect(await pending(held)).toBe("pending")
+  })
+
+  it("starts no inflater once the budget is spent", async () => {
+    let made = 0
+    globalThis.DecompressionStream = class extends native {
+      constructor(format: ConstructorParameters<typeof native>[0]) {
+        super(format)
+        made++
+      }
+    }
+    const tripped = Promise.withResolvers<void>()
+    capInflation(1_000, tripped.resolve)
+    const held = inflate(800)
+    await tripped.promise
+    expect(made).toBe(1)
+    const after = inflate(10)
+    await delay(50)
+    expect(made).toBe(1)
+    expect(await pending(held)).toBe("pending")
+    expect(await pending(after)).toBe("pending")
+  })
+})
+
 describe("statement worker", () => {
   it("reads a statement's lines in a thread of its own", async () => {
     const read = pdfReader({ worker })
@@ -254,6 +307,12 @@ describe("statement worker", () => {
       )
       expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
     }
+    // One stream may have half: the library copies its chunks into one
+    // buffer at the end, so it holds twice what the stream inflated.
+    const single = pdf(Buffer.concat([text(["x"]), spaces(120)]))
+    await expect(readings(blind, () => read(single))).rejects.toThrow(
+      new StatementError("The PDF has too much to read")
+    )
     // Under the budget, every stream is read.
     const few = pdf(
       ["a", "b"].map((l) => Buffer.concat([text([l]), spaces(1)]))
