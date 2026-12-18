@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a change or something new.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For anything larger than a small change, agreeing on the approach in
+        an issue first saves work on both sides. No real financial data, please.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and where Dues gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How it could work. Screens, a sketch of the API call, or an example ledger help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do now instead
+      description: Workarounds, or how other tools handle it.

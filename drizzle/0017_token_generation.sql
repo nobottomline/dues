@@ -1,0 +1,1 @@
+ALTER TABLE `api_tokens` ADD `generation` text DEFAULT '0' NOT NULL;

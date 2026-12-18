@@ -1,0 +1,3 @@
+CREATE INDEX `entries_method_card_idx` ON `entries` (`method_id`,`currency`,`occurred_on`,`id`) WHERE "entries"."method_id" is not null and "entries"."state" = 'posted';--> statement-breakpoint
+CREATE INDEX `entries_account_summary_idx` ON `entries` (`account_id`,`occurred_on`,`state`,`amount_minor`);--> statement-breakpoint
+CREATE INDEX `splits_entry_spend_idx` ON `splits` (`entry_id`,`amount_minor`,`purpose`) WHERE "splits"."purpose" in ('spend', 'subscription', 'fee', 'refund');

@@ -1,0 +1,57 @@
+# Reverse proxy for Dues. TLS terminates here; the app listens on loopback.
+# X-Forwarded-For is set to the address nginx was reached from, replacing
+# whatever the client sent: Dues reads the client from it (from loopback,
+# DUES_TRUSTED_PROXIES' default). See docs/reverse-proxy.md.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name dues.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/dues.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/dues.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    # Statements are uploaded as base64 JSON (10 MB files become ~14 MB) and
+    # backups up to 32 MB; the app enforces exact limits per route.
+    client_max_body_size 40m;
+
+    # Calendar apps fetch renewal calendars with the secret in the path:
+    # keep it out of the access log. Nothing in between may cache it.
+    location ^~ /api/public/calendar/ {
+        access_log off;
+        # Passed through as the app sent it, as below (a distribution's
+        # `gzip on` in the http block would otherwise apply here).
+        gzip off;
+        # Upstream errors (a restart, say) would log the request line.
+        error_log /dev/null crit;
+        proxy_pass http://127.0.0.1:8790;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    # The app compresses what is worth it (Brotli/gzip build copies, gzip
+    # for large reads) and leaves secrets uncompressed on purpose: nginx
+    # passes that through and adds no compression of its own.
+    location / {
+        gzip off;
+        proxy_pass http://127.0.0.1:8790;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+
+# Plain http only redirects. A calendar app given webcal:// may try http
+# first; the redirect keeps it working, and `return` logs no path.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name dues.example.com;
+    access_log off;
+    return 301 https://$host$request_uri;
+}

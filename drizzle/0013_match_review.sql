@@ -1,0 +1,1 @@
+ALTER TABLE `splits` ADD `match_doubt` integer DEFAULT false NOT NULL;

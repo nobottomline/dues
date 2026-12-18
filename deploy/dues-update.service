@@ -1,0 +1,58 @@
+# Installs the release a server admin asked for: verifies its signature,
+# downloads and checks the tarball, then stops dues.service, backs up,
+# migrates, switches /opt/dues/app and starts it again, and puts the old
+# release and data back if the new one fails its health check. Started by
+# dues-update.path. If this updater dies mid-run, ExecStopPost finishes the
+# run at once; dues-update-recover.service does it before the server
+# starts after a reboot.
+# It runs from /opt/dues/updater, the last release that passed an update,
+# never from a release still being checked. Data steps run as the dues
+# user; this unit runs as root only to write /opt/dues and to stop and
+# start dues.service.
+[Unit]
+Description=Dues updater
+After=network-online.target
+Wants=network-online.target
+# A flood of requests must not leave the unit refusing to start.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/dues
+ExecStart=/opt/dues/node/bin/node /opt/dues/updater/server/updater.mjs systemd
+# Killed, crashed or timed out half way: end the run now, not at the next
+# reboot, before dues.service keeps restarting on an unproven release.
+# Not while the machine shuts down: it would hold the shutdown up, and the
+# boot's recovery ends the run instead. ($$ is systemd's escape for a
+# dollar sign the shell is to read.)
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || [ "$$(systemctl is-system-running)" = stopping ] || exec /opt/dues/node/bin/node /opt/dues/updater/server/updater.mjs systemd-recover --live'
+# Three download attempts of 20 minutes and at most an hour for each of the
+# backup, the migration and a restore.
+TimeoutStartSec=5h
+TimeoutStopSec=2h
+# /var/lib/dues-update: status.json and updater.json, which the app reads.
+StateDirectory=dues-update
+StateDirectoryMode=0755
+UMask=0022
+ProtectSystem=strict
+ReadWritePaths=/opt/dues -/var/lib/dues
+# Read the request in the dues-owned data directory, start data steps as
+# dues and stop them when they overrun.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native

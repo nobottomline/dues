@@ -1,0 +1,1 @@
+CREATE INDEX `splits_unlinked_charge_idx` ON `splits` (`entry_id`) WHERE payment_id is null and manual = 0 and share_of is null and purpose in ('subscription', 'refund');

@@ -1,0 +1,255 @@
+name: Release
+
+# A version tag (v1.2.3, equal to package.json) publishes the Docker image
+# to GHCR for amd64 and arm64 (Raspberry Pi, Apple silicon servers), builds
+# the tarballs a bare install runs, and drafts the GitHub release with them.
+# Nothing reaches installs until the maintainer publishes the draft:
+# release-publish.yml then signs dues-release.json and moves the image's
+# `latest` and `X.Y` tags (RELEASING.md). Here the image gets only its
+# own `X.Y.Z`, so `docker compose pull` never takes an unannounced build.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  # GHCR names are lowercase; the version job checks.
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  # One stable channel: the tag is the version in package.json, nothing else.
+  # A pre-release tag (v1.2.3-rc.1) fails here, so it never publishes an
+  # image, let alone moves `latest`.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The tag names the package version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          locked=$(node -p 'require("./package-lock.json").version')
+          echo "tag $GITHUB_REF_NAME, package.json $version, package-lock.json $locked"
+          echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$locked" = "$version"
+          test "$IMAGE" = "ghcr.io/${GITHUB_REPOSITORY,,}"
+
+  # The same checks as CI: a tag never publishes code that fails them.
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    runs-on: ubuntu-latest
+    needs: [version, check]
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing of the image (Sigstore), once the repository is public.
+      id-token: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: commit
+        run: echo "short=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.IMAGE }}
+          # `latest` and `X.Y` move when the release is published.
+          flavor: latest=false
+          tags: type=semver,pattern={{version}}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # The commit, for the build id the app reports (.git is not in the
+          # build context), and the tag, so Settings → About links the
+          # source of exactly this release.
+          build-args: |
+            DUES_BUILD_ID=${{ steps.commit.outputs.short }}
+            DUES_RELEASE_TAG=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Where and how the image was built, and what it contains.
+          provenance: mode=max
+          sbom: true
+      # The digest is the multi-arch index the release pins and the updater
+      # pulls; a tag can move, the digest cannot.
+      - name: Image digest
+        run: |
+          test -n "$DIGEST"
+          echo "$IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      # Signing would write the repository's name to the public Sigstore
+      # log, so it waits until the repository is public.
+      - if: ${{ !github.event.repository.private }}
+        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - if: ${{ !github.event.repository.private }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+
+  # What a bare (systemd) install downloads: the web app built once, the
+  # server per target with only that target's SQLite build.
+  tarballs:
+    runs-on: ubuntu-latest
+    needs: [version, check]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/pdf-fonts
+          key: pdf-fonts-${{ hashFiles('scripts/pdf-fonts.mjs') }}
+      - run: |
+          export DUES_BUILD_ID=${GITHUB_SHA::12}
+          export DUES_RELEASE_TAG=$GITHUB_REF_NAME
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          node scripts/release-tarball.mjs --build --out release
+      # Plain files and directories under dues-X.Y.Z/, as the updater
+      # requires, and GNU tar reads them.
+      - name: Unpacks cleanly
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          for f in release/*.tar.gz; do
+            if tar -tzvf "$f" | grep -Ev '^[-d]'; then exit 1; fi
+            if tar -tzf "$f" | grep -Ev "^dues-$version/"; then exit 1; fi
+            tar -xzf "$f" -C "$RUNNER_TEMP"
+            test "$(node -p "require('$RUNNER_TEMP/dues-$version/package.json').version")" = "$version"
+            rm -rf "$RUNNER_TEMP/dues-$version"
+          done
+          (cd release && sha256sum -c SHA256SUMS)
+      # The x64 tarball as a bare install runs it: the CLI answers, the
+      # server starts on an empty data directory and names this commit.
+      # (arm64 has the same files but its own SQLite build.)
+      - name: The x64 tarball runs
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          smoke="$RUNNER_TEMP/smoke"
+          mkdir -p "$smoke/data"
+          tar -xzf "release/dues-$version-linux-x64.tar.gz" -C "$smoke"
+          cd "$smoke/dues-$version"
+          node server/cli.mjs --help > /dev/null
+          # The updater the systemd unit runs, once it ships.
+          if [ -f server/updater.mjs ]; then
+            node --check server/updater.mjs
+          else
+            echo "::notice::This release has no server/updater.mjs"
+          fi
+          DUES_DATA_DIR="$smoke/data" DUES_PORT=8791 DUES_FX_SYNC=0 \
+            DUES_BASE_URL=http://localhost:8791 NODE_ENV=production \
+            node server/index.mjs > "$smoke/server.log" 2>&1 &
+          server=$!
+          for _ in $(seq 1 30); do
+            curl -fs http://localhost:8791/api/health > /dev/null && break
+            sleep 1
+          done
+          if ! curl -fsS -o /dev/null -D - http://localhost:8791/api/health |
+            grep -Eiq "^x-dues-build: [0-9a-z]+-${GITHUB_SHA::12}"; then
+            cat "$smoke/server.log"
+            exit 1
+          fi
+          kill "$server"
+      # Signed provenance (who built it, from which commit); GitHub offers
+      # it to public repositories.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: release/*.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tarballs
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The draft the maintainer edits and publishes. Its body starts as the
+  # generated notes; dues-build.json records what the tag built.
+  draft:
+    runs-on: ubuntu-latest
+    needs: [image, tarballs]
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tarballs
+          path: release
+      - run: |
+          node scripts/release-manifest.mjs build-info \
+            --image "$IMAGE" --digest "$DIGEST" --commit "$GITHUB_SHA" \
+            --assets release --out release/dues-build.json
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+      # What release-publish.yml signs from. The copy on the release is for
+      # people: release assets can be replaced by anyone with write access,
+      # this run's artifacts cannot.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-info
+          path: release/dues-build.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      # A re-run replaces the assets of the draft; a published release is
+      # never changed here. A fix for an older line (v1.2.5 after v1.3.0)
+      # must not become GitHub's latest release, which installs follow.
+      - run: |
+          tags=$(gh release list --exclude-drafts --exclude-pre-releases \
+            --limit 1000 --json tagName --jq '.[].tagName')
+          highest=$(printf '%s\n' "$tags" |
+            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+          latest=true
+          if [ -n "$highest" ] && [ "$(printf '%s\n%s\n' "$highest" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
+            echo "$GITHUB_REF_NAME is older than $highest: not the latest release" >> "$GITHUB_STEP_SUMMARY"
+            latest=false
+          fi
+          # Only "not found" means there is no draft yet; any other error
+          # stops here rather than drafting the release twice.
+          if state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>&1); then
+            if [ "$state" != "true" ]; then
+              echo "$GITHUB_REF_NAME is already published" >&2
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --latest="$latest"
+          elif [ "$state" = "release not found" ]; then
+            gh release create "$GITHUB_REF_NAME" release/* \
+              --draft --verify-tag --generate-notes --latest="$latest"
+          else
+            echo "$state" >&2
+            exit 1
+          fi

@@ -1,0 +1,31 @@
+# Daily consistent SQLite snapshots of every database, 30 days retained.
+# Reads DUES_DATA_DIR from the same environment file as dues.service.
+[Unit]
+Description=Back up the Dues database
+
+[Service]
+Type=oneshot
+User=dues
+Group=dues
+UMask=0077
+EnvironmentFile=/etc/dues/dues.env
+WorkingDirectory=/opt/dues/app
+# Every database: the control file (accounts, workspaces) and each
+# workspace ledger, copied with SQLite's online backup API.
+ExecStart=/opt/dues/node/bin/node server/cli.mjs backup
+# A large ledger copies in seconds; a stuck run must not hold the next.
+TimeoutStartSec=10min
+# The same hardening as dues.service: it only reads the databases and
+# writes the copies under the data directory.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=-/var/lib/dues

@@ -1,0 +1,85 @@
+# The published image. To build from this checkout instead:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  dues:
+    image: ghcr.io/nobottomline/dues:latest
+    restart: unless-stopped
+    # A minimal init as PID 1 forwards signals to the server (which closes
+    # its databases on SIGTERM) and reaps stray processes.
+    init: true
+    # Matches deploy/dues.service (TimeoutStopSec=15s) and Node's 12 s hard exit.
+    stop_grace_period: 15s
+    # The app writes only to /data (and SQLite's temporary files to /tmp).
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Matches deploy/dues.service (MemoryMax=768M, TasksMax=64).
+    mem_limit: 768m
+    pids_limit: 64
+    environment:
+      # The address people open, e.g. https://dues.example.com. Unset, the
+      # server assumes http://localhost:8790 and says so in its log.
+      DUES_BASE_URL: ${DUES_BASE_URL:-}
+      # Everything that reaches the published port, a reverse proxy on the
+      # host and a browser at http://localhost:8790 alike, arrives from the
+      # bridge gateway; trusted here, so a proxy can name the client (in
+      # X-Forwarded-For by default). Narrow it to your network's gateway
+      # (docs/reverse-proxy.md shows how to find it), e.g. 172.18.0.1.
+      DUES_TRUSTED_PROXIES: ${DUES_TRUSTED_PROXIES:-172.16.0.0/12}
+      DUES_CLIENT_IP_HEADER: ${DUES_CLIENT_IP_HEADER:-x-forwarded-for}
+      # Reminder channels: 0 turns them off; private networks they may
+      # reach (ntfy or Home Assistant at home), e.g. 192.168.1.10:8123.
+      DUES_CHANNELS: ${DUES_CHANNELS:-1}
+      DUES_CHANNEL_PRIVATE_NETWORKS: ${DUES_CHANNEL_PRIVATE_NETWORKS:-}
+      DUES_CHANNELS_KEY: ${DUES_CHANNELS_KEY:-}
+      # Where the updater reports (read-only here): see the updater below.
+      DUES_UPDATE_STATE_DIR: /var/lib/dues-update
+    ports:
+      - "127.0.0.1:8790:8790"
+    volumes:
+      # On Linux, create ./data owned by uid 1000 (`node`) before the first
+      # start so the non-root container can write to it:
+      # `mkdir -p data && sudo chown 1000:1000 data`
+      # Keeping this bind mount by default preserves existing installations
+      # on upgrade (you may switch to a named volume for a fresh install).
+      - ./data:/data
+      - update-state:/var/lib/dues-update:ro
+
+  # Installs a new version when a server admin presses Update: it pulls the
+  # signed image, backs up, migrates, recreates the app container and checks
+  # it, or puts everything back. It holds the Docker socket, which is root
+  # on this host, so it has no network, no ports, no capabilities beyond
+  # reading the data directory, and never writes to it: every data step runs
+  # in a one-off container of the app's own image, user and mounts.
+  # Remove this service (and the socket with it) to update by hand only.
+  updater:
+    image: ghcr.io/nobottomline/dues:latest
+    command: ["node", "server/updater.mjs", "docker"]
+    restart: unless-stopped
+    # Stopped mid-update, it finishes the step it is on (a health check
+    # takes about 12 s); killed anyway, it finishes the run when it starts.
+    stop_grace_period: 60s
+    init: true
+    user: root
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    # Reads <data>/update/request.json in a directory only uid 1000 may open.
+    cap_add: [DAC_READ_SEARCH]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 32
+    # The image's check asks the app's port, which this service has not.
+    healthcheck:
+      disable: true
+    environment:
+      DUES_UPDATE_STATE_DIR: /var/lib/dues-update
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data:ro
+      - update-state:/var/lib/dues-update
+
+volumes:
+  update-state:

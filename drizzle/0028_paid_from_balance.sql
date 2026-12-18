@@ -1,0 +1,1 @@
+ALTER TABLE `payments` ADD `from_balance` integer DEFAULT false NOT NULL;

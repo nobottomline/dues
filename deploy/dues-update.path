@@ -1,0 +1,13 @@
+# Starts dues-update.service when the app writes an update request (a
+# server admin pressed Update). The path follows DUES_DATA_DIR in
+# /etc/dues/dues.env; change both together. See docs/architecture.md,
+# "Updates".
+[Unit]
+Description=Watch for Dues update requests
+
+[Path]
+PathChanged=/var/lib/dues/update/request.json
+Unit=dues-update.service
+
+[Install]
+WantedBy=multi-user.target

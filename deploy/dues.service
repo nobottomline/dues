@@ -1,0 +1,45 @@
+# systemd unit for a release unpacked into /opt/dues/app with Node in
+# /opt/dues/node. See README.md.
+[Unit]
+Description=Dues subscription ledger
+After=network-online.target
+Wants=network-online.target
+# An update a crash or power cut interrupted is ended first; while one
+# cannot be (or left the data half-migrated), the server does not start.
+Requires=dues-update-recover.service
+After=dues-update-recover.service
+
+[Service]
+Type=simple
+User=dues
+Group=dues
+WorkingDirectory=/opt/dues/app
+EnvironmentFile=/etc/dues/dues.env
+Environment=NODE_ENV=production
+ExecStart=/opt/dues/node/bin/node --enable-source-maps server/index.mjs
+Restart=on-failure
+RestartSec=3
+# The server closes its databases on SIGTERM and exits within 5 s.
+TimeoutStopSec=15s
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=-/var/lib/dues
+UMask=0077
+# Derived views of large ledgers are cached in memory: throttle before the
+# hard limit rather than be killed at it.
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

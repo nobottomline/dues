@@ -1,0 +1,512 @@
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { beforeAll, describe, expect, it } from "vitest"
+import { buildLedger, summarizeAccount } from "../shared/analytics"
+import type { Account, Payment } from "../shared/domain"
+
+// A service sold through a prepaid balance: the card tops the balance up,
+// the subscription is then bought from it. Only the top-up is spending;
+// the subscription still buys its period. Invented service and amounts.
+
+const ORIGIN = "http://localhost:5173"
+type App = {
+  request: (path: string, init?: RequestInit) => Response | Promise<Response>
+}
+let app: App
+let cookie = ""
+let sqlite: import("better-sqlite3").Database
+let serviceId = ""
+let accountId = ""
+let cardId = ""
+const today = new Date().toISOString().slice(0, 10)
+
+async function call(
+  path: string,
+  init: { method?: string; body?: unknown } = {}
+) {
+  const res = await app.request(path, {
+    method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
+    headers: {
+      origin: ORIGIN,
+      cookie,
+      ...(init.body !== undefined
+        ? { "content-type": "application/json" }
+        : {}),
+    },
+    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+  })
+  const text = await res.text()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { status: res.status, json: (text ? JSON.parse(text) : null) as any }
+}
+
+type Summary = {
+  accountId: string
+  status: string
+  totalReportingMinor: number
+  paymentCount: number
+  monthlyReportingMinor: number | null
+  nextDueOn: string | null
+  balance: { currency: string; amountMinor: number }[]
+}
+const summary = async () => {
+  const s = (await call("/api/v1/ledger/summary")).json as {
+    summaries: Summary[]
+    overview: { kpis: { allTimeMinor: number; thisMonthMinor: number } }
+  }
+  return {
+    account: s.summaries.find((x) => x.accountId === accountId)!,
+    kpis: s.overview.kpis,
+  }
+}
+
+beforeAll(async () => {
+  process.env.DUES_FX_SYNC = "0"
+  process.env.DUES_FETCH_ICONS = "0"
+  const { openServer } = await import("../server/server")
+  const { createApp } = await import("../server/app")
+  const { createOwner } = await import("../server/auth")
+  const server = await openServer({
+    dataDir: mkdtempSync(join(tmpdir(), "dues-balance-")),
+    migrationsDir: join(process.cwd(), "drizzle"),
+    controlMigrationsDir: join(process.cwd(), "drizzle-control"),
+    authSecret: "balance-secret-balance-secret-balance",
+  })
+  const user = await createOwner(server.auth, {
+    name: "Owner",
+    username: "owner",
+    password: "owner password 1",
+  })
+  const ws = server.control.createWorkspace(user.id, "Home", (l) =>
+    l.store.updateSettings({ reportingCurrency: "USD" })
+  )
+  sqlite = server.workspaces.ledger(ws.id).sqlite
+  app = createApp({
+    control: server.control,
+    workspaces: server.workspaces,
+    fx: server.fx,
+    auth: server.auth,
+    setupToken: () => null,
+  })
+  const login = await app.request("/api/session/password", {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/json" },
+    body: JSON.stringify({ login: "owner", password: "owner password 1" }),
+  })
+  cookie = login.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ")
+  cardId = (
+    await call("/api/v1/methods", {
+      body: { label: "Dollar card", kind: "card", currency: "USD" },
+    })
+  ).json.id
+  serviceId = (await call("/api/v1/services", { body: { name: "Proxy Shop" } }))
+    .json.id
+  accountId = (
+    await call("/api/v1/accounts", {
+      body: {
+        serviceId,
+        label: "Main",
+        renewal: "manual",
+        defaultMethodId: cardId,
+      },
+    })
+  ).json.id
+})
+
+describe("paid from the service's balance", () => {
+  let subscriptionId = ""
+
+  it("counts the top-up as spending and the subscription as its period", async () => {
+    const topUp = await call("/api/v1/payments", {
+      body: {
+        accountId,
+        kind: "top_up",
+        paidOn: today,
+        amountMinor: 200,
+        currency: "USD",
+        methodId: cardId,
+      },
+    })
+    expect(topUp.status).toBe(201)
+    const sub = await call("/api/v1/payments/compose", {
+      body: {
+        service: { id: serviceId },
+        account: { id: accountId },
+        payment: {
+          kind: "subscription",
+          paidOn: today,
+          amountMinor: 150,
+          currency: "USD",
+          fromBalance: true,
+        },
+      },
+    })
+    expect(sub.status).toBe(201)
+    subscriptionId = sub.json.id
+    // The account's default card is not inherited: no card paid it.
+    expect(sub.json.methodId).toBeNull()
+    expect(sub.json.reimburseById).toBeNull()
+    expect(sub.json.fromBalance).toBe(true)
+
+    const { account, kpis } = await summary()
+    expect(account.totalReportingMinor).toBe(200)
+    expect(kpis.allTimeMinor).toBe(200)
+    expect(kpis.thisMonthMinor).toBe(200)
+    expect(account.paymentCount).toBe(2)
+    expect(account.status).toBe("active")
+    // What the subscription costs a month is still its price.
+    expect(account.monthlyReportingMinor).toBe(150)
+    expect(account.nextDueOn).not.toBeNull()
+    expect(account.balance).toEqual([{ currency: "USD", amountMinor: 50 }])
+  })
+
+  it("keeps it out of the card's spending and away from statement lines", async () => {
+    const line = await call("/api/v1/spending/entries", {
+      body: {
+        methodId: cardId,
+        occurredOn: today,
+        amountMinor: -150,
+        description: "PROXY SHOP",
+      },
+    })
+    expect(line.status).toBe(201)
+    const linked = sqlite
+      .prepare("select count(*) from splits where payment_id = ?")
+      .pluck()
+      .get(subscriptionId)
+    expect(linked).toBe(0)
+    const cards = (await call("/api/v1/money/cards")).json as {
+      cards: { methodId: string | null; spent: { allMinor: number }[] }[]
+      unassigned?: unknown
+    }
+    const card = cards.cards.find((c) => c.methodId === cardId)!
+    // The top-up (200) and the hand-added line (150): never the 150 again.
+    expect(card.spent[0].allMinor).toBe(350)
+  })
+
+  it("refuses a card, a payer, a budget or a top-up paid from the balance", async () => {
+    const base = {
+      accountId,
+      kind: "subscription",
+      paidOn: today,
+      amountMinor: 150,
+      currency: "USD",
+      fromBalance: true,
+    }
+    const party = (await call("/api/v1/parties", { body: { name: "Robin" } }))
+      .json
+    const budget = (
+      await call("/api/v1/budgets", {
+        body: {
+          scope: "manual",
+          currency: "USD",
+          amountMinor: 1000,
+          fromMonth: today.slice(0, 7),
+        },
+      })
+    ).json
+    expect(party.id).toBeTruthy()
+    expect(budget.id).toBeTruthy()
+    for (const extra of [
+      { methodId: cardId },
+      { reimburseById: party.id },
+      { budgetId: budget.id },
+      { kind: "top_up" },
+    ]) {
+      const res = await call("/api/v1/payments", {
+        body: { ...base, ...extra },
+      })
+      expect(res.status, JSON.stringify(extra)).toBe(409)
+    }
+    // Turning an existing card charge into one paid from the balance
+    // without dropping its card is refused the same way.
+    const card = (
+      await call("/api/v1/payments", {
+        body: { ...base, fromBalance: false, methodId: cardId },
+      })
+    ).json
+    expect(
+      (
+        await call(`/api/v1/payments/${card.id}`, {
+          method: "PATCH",
+          body: { fromBalance: true },
+        })
+      ).status
+    ).toBe(409)
+    expect(
+      (
+        await call(`/api/v1/payments/${card.id}`, {
+          method: "PATCH",
+          body: { status: "void" },
+        })
+      ).status
+    ).toBe(200)
+  })
+
+  it("is never asked back from a payer", async () => {
+    const party = (await call("/api/v1/parties", { body: { name: "Sam" } }))
+      .json
+    const res = await call("/api/v1/claims", {
+      body: {
+        partyId: party.id,
+        currency: "USD",
+        requestedOn: today,
+        paymentIds: [subscriptionId],
+      },
+    })
+    expect(res.status).toBe(409)
+  })
+
+  it("survives a backup, which refuses one with a card", async () => {
+    const doc = (await call("/api/v1/export")).json as {
+      payments: (Payment & Record<string, unknown>)[]
+    }
+    const exported = doc.payments.find((p) => p.id === subscriptionId)!
+    expect(exported.fromBalance).toBe(true)
+    // A new record in the file: one already here is not read again.
+    doc.payments.push({ ...exported, id: "pay-new", methodId: cardId })
+    const report = (
+      await call("/api/v1/import", { body: { document: doc, dryRun: true } })
+    ).json as { errors: string[] }
+    expect(report.errors).toEqual([
+      "Payment pay-new: paid from the balance, yet with a card, a payer or a budget",
+    ])
+  })
+
+  it("keeps balance renewals without a payer even when the account has one", async () => {
+    const party = (await call("/api/v1/parties", { body: { name: "Alex" } }))
+      .json
+    const acc = (
+      await call("/api/v1/accounts", {
+        body: {
+          serviceId,
+          label: "Shared",
+          renewal: "manual",
+          reimburseById: party.id,
+        },
+      })
+    ).json
+    const sub = (
+      await call("/api/v1/payments", {
+        body: {
+          accountId: acc.id,
+          kind: "subscription",
+          paidOn: today,
+          amountMinor: 150,
+          currency: "USD",
+          fromBalance: true,
+        },
+      })
+    ).json
+    const s = (await call("/api/v1/ledger/summary")).json as {
+      payers: Record<string, string>
+    }
+    expect(s.payers[sub.id]).toBeUndefined()
+
+    // A refund returned to the balance never inherits the original charge's payer.
+    const cardCharge = (
+      await call("/api/v1/payments", {
+        body: {
+          accountId: acc.id,
+          kind: "one_time",
+          paidOn: today,
+          amountMinor: 500,
+          currency: "USD",
+          reimburseById: party.id,
+        },
+      })
+    ).json
+    const refundToBal = await call("/api/v1/payments", {
+      body: {
+        accountId: acc.id,
+        kind: "refund",
+        paidOn: today,
+        amountMinor: 500,
+        currency: "USD",
+        refundOfId: cardCharge.id,
+        fromBalance: true,
+      },
+    })
+    expect(refundToBal.status).toBe(201)
+    expect(refundToBal.json.reimburseById).toBeNull()
+  })
+
+  it("refuses marking a manually linked payment as paid from the balance", async () => {
+    const charge = (
+      await call("/api/v1/payments", {
+        body: {
+          accountId,
+          kind: "one_time",
+          paidOn: today,
+          amountMinor: 777,
+          currency: "USD",
+          methodId: cardId,
+        },
+      })
+    ).json
+    const line = (
+      await call("/api/v1/spending/entries", {
+        body: {
+          methodId: cardId,
+          occurredOn: today,
+          amountMinor: -777,
+          description: "MANUAL LINK",
+        },
+      })
+    ).json
+    const splitId = sqlite
+      .prepare("select id from splits where entry_id = ?")
+      .pluck()
+      .get(line.id) as string
+    expect(
+      (
+        await call(`/api/v1/spending/review/${splitId}`, {
+          body: { action: "link", paymentId: charge.id },
+        })
+      ).status
+    ).toBe(204)
+    const blocked = await call(`/api/v1/payments/${charge.id}`, {
+      method: "PATCH",
+      body: { fromBalance: true, methodId: null },
+    })
+    expect(blocked.status).toBe(409)
+    // Unlinking the line first lets the payment become balance-paid.
+    expect(
+      (
+        await call(`/api/v1/spending/review/${splitId}`, {
+          body: { action: "unlink" },
+        })
+      ).status
+    ).toBe(204)
+    expect(
+      (
+        await call(`/api/v1/payments/${charge.id}`, {
+          method: "PATCH",
+          body: { fromBalance: true, methodId: null },
+        })
+      ).status
+    ).toBe(200)
+  })
+})
+
+describe("the balance itself", () => {
+  const account: Account = {
+    id: "acc",
+    serviceId: "svc",
+    label: "Main",
+    login: null,
+    intervalUnit: "month",
+    intervalCount: 1,
+    renewal: "manual",
+    notes: null,
+    kycVerified: false,
+    banned: false,
+    bannedOn: null,
+    defaultMethodId: null,
+    reimburseById: null,
+    archivedAt: null,
+    createdAt: "",
+  }
+  let seq = 0
+  const pay = (p: Partial<Payment>): Payment => ({
+    id: `p${++seq}`,
+    accountId: "acc",
+    planId: null,
+    kind: "subscription",
+    status: "paid",
+    paidOn: "2026-11-14",
+    amountMinor: 0,
+    currency: "USD",
+    periodStart: null,
+    periodEnd: null,
+    seats: 1,
+    channel: null,
+    externalId: null,
+    source: "manual",
+    sourceTitle: null,
+    sourceUrl: null,
+    faceAmountMinor: null,
+    faceCurrency: null,
+    refundOfId: null,
+    duplicateOfId: null,
+    methodId: null,
+    reimburseById: null,
+    budgetId: null,
+    offBudget: false,
+    fromBalance: false,
+    note: null,
+    createdAt: "",
+    updatedAt: "",
+    ...p,
+  })
+  // One rouble is a hundredth of a dollar, flat.
+  const toUsd = (amount: number, currency: string) =>
+    currency === "RUB" ? Math.round(amount / 100) : amount
+  const summarize = (payments: Payment[], asOf = "2026-12-12") =>
+    summarizeAccount(
+      account,
+      buildLedger(payments, new Map([["acc", account]]), (a, c) => toUsd(a, c)),
+      new Map(),
+      asOf,
+      (a, c) => toUsd(a, c as string)
+    )
+
+  it("holds a top-up bought in roubles at its dollar face value", () => {
+    const s = summarize([
+      pay({
+        kind: "top_up",
+        amountMinor: 17_140,
+        currency: "RUB",
+        faceAmountMinor: 200,
+        faceCurrency: "USD",
+      }),
+      pay({
+        amountMinor: 150,
+        fromBalance: true,
+        periodStart: "2026-11-14",
+        periodEnd: "2026-12-14",
+      }),
+      pay({
+        kind: "top_up",
+        paidOn: "2026-12-12",
+        amountMinor: 17_890,
+        currency: "RUB",
+        faceAmountMinor: 200,
+        faceCurrency: "USD",
+      }),
+      pay({
+        paidOn: "2026-12-12",
+        amountMinor: 150,
+        fromBalance: true,
+        periodStart: "2026-12-14",
+        periodEnd: "2027-01-14",
+      }),
+    ])
+    expect(s.balance).toEqual([{ currency: "USD", amountMinor: 100 }])
+    // 171 + 179: the top-ups, not the subscriptions.
+    expect(s.totalReportingMinor).toBe(350)
+    expect(s.coveredUntil).toBe("2027-01-14")
+    expect(s.renewals.map((r) => r.dueOn)).toEqual(["2027-01-14"])
+  })
+
+  it("adds back a refund to the balance and takes out a refunded top-up", () => {
+    const topUp = pay({ kind: "top_up", amountMinor: 1000 })
+    const s = summarize([
+      topUp,
+      pay({ kind: "one_time", amountMinor: 300, fromBalance: true }),
+      pay({ kind: "refund", amountMinor: 100, fromBalance: true }),
+      pay({ kind: "refund", amountMinor: 400, refundOfId: topUp.id }),
+    ])
+    expect(s.balance).toEqual([{ currency: "USD", amountMinor: 400 }])
+    // Spending: the top-up less the refund to the card.
+    expect(s.totalReportingMinor).toBe(600)
+  })
+
+  it("is empty for an account that never used one", () => {
+    expect(summarize([pay({ amountMinor: 500 })]).balance).toEqual([])
+  })
+})

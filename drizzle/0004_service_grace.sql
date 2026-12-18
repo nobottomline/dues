@@ -1,0 +1,1 @@
+ALTER TABLE `services` ADD `grace_days` integer;

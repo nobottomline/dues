@@ -1,0 +1,20 @@
+# Reverse proxy for Dues with automatic HTTPS; the app listens on loopback.
+# Caddy sets X-Forwarded-For to the address it was reached from and drops
+# what an untrusted client sent, which is what Dues reads by default
+# (DUES_CLIENT_IP_HEADER=x-forwarded-for, trusted from loopback).
+# See docs/reverse-proxy.md.
+dues.example.com {
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Statements are uploaded as base64 JSON (10 MB files become ~14 MB) and
+	# backups up to 32 MB; the app enforces exact limits per route.
+	request_body {
+		max_size 40MB
+	}
+
+	# No `encode`: the app compresses what is worth it and leaves secrets
+	# uncompressed on purpose. Caddy keeps no access log unless told to; if
+	# you add `log`, keep calendar addresses (their secret is in the path)
+	# out of it with `log_skip /api/public/calendar/*`.
+	reverse_proxy 127.0.0.1:8790
+}

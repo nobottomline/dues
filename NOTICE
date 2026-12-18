@@ -1,0 +1,43 @@
+Dues
+Copyright 2026 B.I.K.S. Trading OÜ and the Dues contributors.
+Licensed under AGPL-3.0-only (see LICENSE).
+
+Dues is maintained by B.I.K.S. Trading OÜ, a private limited company
+registered in Estonia. Contributors keep the copyright on their work and
+license it under the Contributor License Agreement (CLA.md).
+
+This product includes data, fonts and icons from third parties:
+
+GeoNames (https://www.geonames.org/)
+  City names, countries, populations and time zones in
+  src/data/time-zones/ are derived from the GeoNames "cities15000" and
+  "alternateNamesV2" dumps, licensed under Creative Commons Attribution 4.0
+  (https://creativecommons.org/licenses/by/4.0/). Changes: filtered to
+  larger cities, reduced to one name per language, and reshaped by
+  scripts/time-zone-data.mjs. The data is provided "as is", without
+  warranties of any kind.
+
+IANA Time Zone Database (https://www.iana.org/time-zones)
+  The renamed-zone table in src/data/time-zones/cities.json is derived from
+  the tz database "backward" file, which is in the public domain.
+
+Golos Text (https://github.com/googlefonts/golos-text)
+IBM Plex Mono (https://github.com/IBM/plex)
+  The web app's fonts, bundled from the @fontsource packages. Licensed
+  under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+Golos Text (https://github.com/googlefonts/golos-text)
+Noto Sans, Noto Sans JP and Noto Sans SC (https://github.com/notofonts)
+  Fonts embedded in request PDFs, fetched at build time by
+  scripts/pdf-fonts.mjs and shipped in dist/server/fonts with their
+  licences. Licensed under the SIL Open Font License 1.1
+  (https://openfontlicense.org).
+
+Simple Icons (https://simpleicons.org)
+  Brand icons of services, from the simple-icons package, released under
+  CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). The brands
+  and logos they show are trademarks of their owners; their use does not
+  imply endorsement.
+
+The licences of the npm packages in the server and web bundles are in
+THIRD_PARTY_LICENSES, written by the build (scripts/third-party-licenses.mjs).

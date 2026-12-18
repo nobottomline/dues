@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release runs the same checks before it publishes an image.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request makes the older run moot.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The lowest supported release and the one production runs, under
+        # opposite non-UTC host time zones so local-clock leaks fail in CI.
+        include:
+          - node: 24
+            tz: America/Los_Angeles
+          - node: 26
+            tz: Pacific/Kiritimati
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # The request PDF fonts the build and the tests fetch (checked by
+      # SHA-256 either way).
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/pdf-fonts
+          key: pdf-fonts-${{ hashFiles('scripts/pdf-fonts.mjs') }}
+      # Advisories in what ships (dev-only tooling is checked by Dependabot).
+      - if: matrix.node == 26
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          TZ: ${{ matrix.tz }}
+      - run: npm run build
+      # Browser tests of the money flows, once, against the built app.
+      - if: matrix.node == 26
+        run: npx playwright install --with-deps chromium-headless-shell webkit
+      - if: matrix.node == 26
+        run: npm run test:e2e
+      # Safari-specific behavior (locales, pickers, scroll anchoring, dialogs).
+      - if: matrix.node == 26
+        run: E2E_WEBKIT=1 npm run test:e2e
+      # Traces of failed browser tests, to replay with `npx playwright show-trace`.
+      - if: failure() && matrix.node == 26
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The image people actually run: native modules load, migrations apply,
+  # the non-root user can write its volume, and the app answers.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: docker build --build-arg DUES_BUILD_ID="${GITHUB_SHA::12}" -t dues:ci .
+      - name: Start on an empty volume
+        run: |
+          mkdir -p data && sudo chown 1000:1000 data
+          docker run -d --name dues -p 8790:8790 -v "$PWD/data:/data" \
+            --init --read-only --cap-drop=ALL --security-opt no-new-privileges:true \
+            --tmpfs /tmp:size=64m,noexec,nosuid \
+            -e DUES_BASE_URL=http://localhost:8790 dues:ci
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8790/api/health && break
+            sleep 1
+          done
+          curl -fsS http://localhost:8790/api/setup | grep -q '"needsSetup":true'
+          # It knows which release and commit it is.
+          curl -fsS -o /dev/null -D - http://localhost:8790/api/health | grep -Eiq "^x-dues-build: [0-9a-z]+-${GITHUB_SHA::12}"
+          test "$(docker exec dues node -p 'require("./package.json").version')" = "$(node -p 'require("./package.json").version')"
+          test -s data/dues.db
+          docker exec dues node server/cli.mjs workspaces
+          docker stop -t 10 dues
+          test "$(docker inspect -f '{{.State.ExitCode}}' dues)" = "0"
+      - if: failure()
+        run: docker logs dues

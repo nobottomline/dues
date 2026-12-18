@@ -1,0 +1,17 @@
+node_modules
+dist
+dev-dist
+data
+.git
+.env
+*.db*
+.playwright-mcp
+test-results
+playwright-report
+coverage
+*.log
+.cache
+.reviews
+.env.*
+!.env.example
+release

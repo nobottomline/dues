@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in Dues does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste real bank statements, amounts, names or tokens here. Use
+        invented data (`npm run --silent demo > demo.json` writes a synthetic
+        ledger) or describe the shape of the data instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Import a T-Bank CSV with a refund line
+        2. Open Spending → November
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Settings → About shows it, or the image tag or commit you run.
+      placeholder: 0.1.0 (mxs38j0i-0a9bba0)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - Docker (compose.yaml)
+        - Release or build on a server (systemd or similar)
+        - npm run dev
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      description: For problems in the app. Note if it is the installed PWA.
+      placeholder: Safari 18 on iPhone, installed to the Home Screen
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: Relevant lines, if any. Check them for addresses, names and tokens first.
+      render: text

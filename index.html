@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- The browser's bar takes the tone at the window's top edge: the page on
+         a phone, the background around the inset page in the desktop layout
+         (48rem wide and 30rem tall, src/hooks/use-mobile.ts).
+         public/theme-init.js and the theme provider keep both in step with
+         the theme. -->
+    <meta name="theme-color" data-tone="page" media="not all and (min-width: 48rem) and (min-height: 30rem)" content="#17171A" />
+    <meta name="theme-color" data-tone="chrome" media="(min-width: 48rem) and (min-height: 30rem)" content="#0F0F11" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Dues — a self-hosted ledger for every subscription you pay for." />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Dues" />
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>Dues</title>
+    <script src="/theme-init.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

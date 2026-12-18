@@ -1,0 +1,11 @@
+# Builds the image from this checkout instead of pulling it:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# The updater still installs signed releases from GHCR when an admin asks,
+# replacing the local build.
+services:
+  dues:
+    build: .
+    pull_policy: build
+  updater:
+    build: .
+    pull_policy: build

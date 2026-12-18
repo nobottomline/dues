@@ -1,0 +1,45 @@
+# Runs before dues.service, which requires it: an update a power cut or a
+# crash interrupted is finished (it had passed its health check) or rolled
+# back (the backup and the previous release put back), so the server never
+# starts on half-migrated data. It fails, and so keeps the server from
+# starting, while a run cannot be ended or an earlier one left
+# <data>/.update-failed. Does nothing when no update was running.
+[Unit]
+Description=Finish an interrupted Dues update
+Before=dues.service
+
+[Service]
+Type=oneshot
+# No RemainAfterExit: every start of dues.service runs it again, so one in
+# the middle of a boot's life still finds an interrupted run. It steps
+# aside at once when a live updater holds the run (the updater's own
+# starts of the server).
+User=root
+WorkingDirectory=/opt/dues
+ExecStart=/opt/dues/node/bin/node /opt/dues/updater/server/updater.mjs systemd-recover
+TimeoutStartSec=2h
+# /var/lib/dues-update: status.json and updater.json, which the app reads.
+StateDirectory=dues-update
+StateDirectoryMode=0755
+UMask=0022
+ProtectSystem=strict
+ReadWritePaths=/opt/dues -/var/lib/dues
+# Read the request in the dues-owned data directory, start data steps as
+# dues and stop them when they overrun.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native

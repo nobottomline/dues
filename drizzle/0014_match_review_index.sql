@@ -1,0 +1,1 @@
+CREATE INDEX `splits_doubt_idx` ON `splits` (`entry_id`) WHERE match_doubt = 1;

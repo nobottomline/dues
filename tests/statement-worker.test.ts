@@ -1,0 +1,235 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { deflateSync } from "node:zlib"
+import { build } from "esbuild"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { StatementBusyError, StatementError } from "../server/importers"
+import { pdfReader, StatementReaderFault } from "../server/importers/pdf"
+
+// The statement worker as a release runs it: built from
+// server/statement-worker.ts, one thread per file. Synthetic PDFs only.
+
+let dir = ""
+let worker: URL
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), "dues-statement-worker-"))
+  const outfile = join(dir, "statement-worker.mjs")
+  await build({
+    entryPoints: ["server/statement-worker.ts"],
+    outfile,
+    bundle: true,
+    platform: "node",
+    target: "node24",
+    format: "esm",
+    banner: {
+      js: "import { createRequire as __dues_createRequire } from 'node:module'; const require = __dues_createRequire(import.meta.url);",
+    },
+    logLevel: "warning",
+  })
+  worker = pathToFileURL(outfile)
+}, 60_000)
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+/** A one-page PDF whose content stream is `content`, deflated. */
+function pdf(content: Buffer, width = 300): Uint8Array {
+  const stream = deflateSync(content, { level: 9 })
+  const objects: (string | null)[] = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`,
+    null,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ]
+  const parts = [Buffer.from("%PDF-1.4\n")]
+  const offsets: number[] = []
+  let length = parts[0].length
+  objects.forEach((body, i) => {
+    offsets.push(length)
+    const part =
+      body === null
+        ? Buffer.concat([
+            Buffer.from(
+              `${i + 1} 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`
+            ),
+            stream,
+            Buffer.from("\nendstream\nendobj\n"),
+          ])
+        : Buffer.from(`${i + 1} 0 obj\n${body}\nendobj\n`)
+    parts.push(part)
+    length += part.length
+  })
+  parts.push(
+    Buffer.from(
+      `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
+        .map((o) => `${String(o).padStart(10, "0")} 00000 n \n`)
+        .join(
+          ""
+        )}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`
+    )
+  )
+  return new Uint8Array(Buffer.concat(parts))
+}
+
+const text = (lines: string[]) =>
+  Buffer.from(
+    `BT /F1 12 Tf 20 150 Td ${lines.map((l) => `(${l}) Tj 0 -20 Td`).join(" ")} ET`
+  )
+
+/**
+ * 612 KB that inflate to 600 MB of spaces around one word: the library
+ * keeps every inflated byte in buffers outside the JavaScript heap.
+ */
+const inflating = () =>
+  pdf(Buffer.concat([text(["x"]), Buffer.alloc(600 * 1024 * 1024, 0x20)]))
+
+describe("statement text", () => {
+  it("cuts a long baseline as it builds it", async () => {
+    const { readPdfLines } = await import("../server/importers/pdf-text")
+    // 40 000 pieces on one baseline, then a line of its own.
+    const content = Buffer.from(
+      `BT /F1 12 Tf 20 150 Td ${"(abcd) Tj ".repeat(40_000)} 0 -20 Td (next) Tj ET`
+    )
+    const lines = await readPdfLines(pdf(content, 2_000_000))
+    expect(lines[0]).toHaveLength(2_000)
+    expect(lines[0].startsWith("abcdabcd")).toBe(true)
+    expect(lines[1]).toBe("next")
+  })
+})
+
+describe("statement worker", () => {
+  it("reads a statement's lines in a thread of its own", async () => {
+    const read = pdfReader({ worker })
+    expect(
+      await read(pdf(text(["05.11.2026 09:15 Test +1,00 2,00", "Second"])))
+    ).toEqual(["05.11.2026 09:15 Test +1,00 2,00", "Second"])
+  })
+
+  it("ends a file whose inflated streams outgrow the budget", async () => {
+    const bytes = inflating()
+    expect(bytes.length).toBeLessThan(700_000)
+    const read = pdfReader({ worker })
+    const started = performance.now()
+    const rss = process.memoryUsage().rss
+    await expect(read(bytes)).rejects.toThrow(
+      new StatementError("The PDF has too much to read")
+    )
+    // Ended near the 192 MB budget, not after the whole 600 MB.
+    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * 1024 * 1024)
+    expect(performance.now() - started).toBeLessThan(10_000)
+    // The next file reads as usual.
+    expect(await read(pdf(text(["after"])))).toEqual(["after"])
+  })
+
+  it("says the server is busy rather than keep a request waiting", async () => {
+    const read = pdfReader({ worker, maxWaiting: 1, maxWaitMs: 50 })
+    const slow = pdf(
+      Buffer.concat([text(["slow"]), Buffer.alloc(100 * 1024 * 1024, 0x20)])
+    )
+    const first = read(slow)
+    // One may wait; it gives up after 50 ms rather than outlive a proxy.
+    const second = read(slow)
+    // The queue is full: refused at once.
+    const third = read(slow)
+    await expect(third).rejects.toBeInstanceOf(StatementBusyError)
+    await expect(second).rejects.toBeInstanceOf(StatementBusyError)
+    await first.catch(() => undefined)
+  })
+
+  it("reads one file at a time, each thread gone before the next", async () => {
+    const read = pdfReader({ worker })
+    const { Worker } = await import("node:worker_threads")
+    const live = new Set<number>()
+    let most = 0
+    const start = Worker.prototype.postMessage
+    const watch = (w: InstanceType<typeof Worker>) => {
+      // A thread's id reads -1 once it has ended.
+      const id = w.threadId
+      live.add(id)
+      most = Math.max(most, live.size)
+      w.once("exit", () => live.delete(id))
+    }
+    Worker.prototype.postMessage = function (
+      this: InstanceType<typeof Worker>,
+      ...args
+    ) {
+      watch(this)
+      return start.apply(this, args as Parameters<typeof start>)
+    }
+    try {
+      const files = ["one", "two", "three"].map((l) => pdf(text([l])))
+      expect(await Promise.all(files.map((f) => read(f)))).toEqual([
+        ["one"],
+        ["two"],
+        ["three"],
+      ])
+    } finally {
+      Worker.prototype.postMessage = start
+    }
+    expect(most).toBe(1)
+  })
+
+  it("never has two memory readings of a thread pending at once", async () => {
+    const { Worker } = await import("node:worker_threads")
+    const measure = Worker.prototype.getHeapStatistics
+    let pending = 0
+    let most = 0
+    let asked = 0
+    // A thread busy with a large file answers late: 100 ms against a
+    // reading every 25 ms.
+    Worker.prototype.getHeapStatistics = function (
+      this: InstanceType<typeof Worker>
+    ) {
+      asked++
+      pending++
+      most = Math.max(most, pending)
+      const answer = measure.call(this)
+      return new Promise((resolve, reject) =>
+        setTimeout(() => {
+          pending--
+          answer.then(resolve, reject)
+        }, 100)
+      )
+    }
+    try {
+      const read = pdfReader({ worker })
+      await read(
+        pdf(
+          Buffer.concat([text(["slow"]), Buffer.alloc(80 * 1024 * 1024, 0x20)])
+        )
+      )
+    } finally {
+      Worker.prototype.getHeapStatistics = measure
+    }
+    expect(asked).toBeGreaterThan(1)
+    expect(most).toBe(1)
+  })
+
+  it("calls a worker whose code cannot load a server fault, not a bad file", async () => {
+    // A release missing a chunk: the worker fails as it loads, or when the
+    // PDF library it imports on demand is not there.
+    const atStart = join(dir, "missing-at-start.mjs")
+    writeFileSync(atStart, 'import "./no-such-chunk.mjs"\n')
+    const onDemand = join(dir, "missing-on-demand.mjs")
+    writeFileSync(
+      onDemand,
+      [
+        'import { parentPort } from "node:worker_threads"',
+        "parentPort.once('message', async () => {",
+        "  try { await import('./no-such-chunk.mjs') } catch (error) {",
+        "    parentPort.postMessage({ error: error.message, code: error.code, statement: false })",
+        "  }",
+        "})",
+      ].join("\n")
+    )
+    for (const file of [atStart, onDemand]) {
+      const read = pdfReader({ worker: pathToFileURL(file) })
+      const failure = await read(pdf(text(["x"]))).catch((e: unknown) => e)
+      expect(failure, file).toBeInstanceOf(StatementReaderFault)
+      expect(failure).not.toBeInstanceOf(StatementError)
+    }
+  })
+})

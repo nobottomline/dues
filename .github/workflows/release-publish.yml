@@ -1,0 +1,171 @@
+name: Publish release
+
+# Publishing the draft announces it to every install: this signs
+# dues-release.json from the final notes and attaches it to the release,
+# where the app looks (releases/latest/download/dues-release.json), then
+# moves the image's `latest` and `X.Y` tags to it. Run it by hand with a
+# tag to sign again after editing the notes.
+#
+# What gets signed comes from places only the tag's own runs could write:
+# the signer and the trusted keys are built from the tag, the image digest,
+# tarball hashes and Node floor come from the build-info artifact of the
+# tag's release run (release assets can be replaced by anyone with write
+# access), and the commit is checked against the tag. The job that holds
+# the key installs no packages. RELEASING.md has the whole sequence.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to sign again (v1.2.3)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  # The signing code from the tag, bundled with its one dependency (zod)
+  # into a single file, away from the key.
+  signer:
+    # Pre-releases are not announced; there is one stable channel.
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tag
+        run: echo "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: |
+          npx esbuild scripts/release-cli.ts --bundle --platform=node \
+            --target=node24 --format=esm --log-level=warning \
+            --outfile=signer/release.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signer
+          path: signer/release.mjs
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: signer
+    runs-on: ubuntu-latest
+    # Holds DUES_RELEASE_KEY. Limit it to protected tags and main.
+    environment: release
+    permissions:
+      # Attach dues-release.json.
+      contents: write
+      # The tag's release run and its build-info artifact.
+      actions: read
+      # The image the release pins.
+      packages: read
+    outputs:
+      image: ${{ steps.inputs.outputs.image }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The signer is bundled for Node 24 (the runner's own Node is older).
+      # Nothing else is installed here: no npm, no cache, next to the key.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signer
+          path: signer
+      - name: What the tag built
+        id: inputs
+        run: |
+          work="$RUNNER_TEMP/in"
+          mkdir -p "$work/assets"
+          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          run=$(gh run list --workflow release.yml --event push --branch "$TAG" \
+            --status success --limit 20 --json databaseId,headSha \
+            --jq "map(select(.headSha == \"$commit\"))[0].databaseId // empty")
+          if [ -z "$run" ]; then
+            echo "No successful release run of $TAG at $commit (artifacts last 90 days)" >&2
+            exit 1
+          fi
+          gh run download "$run" --name build-info --dir "$work"
+          gh release view "$TAG" \
+            --json tagName,body,publishedAt,url,isDraft,isPrerelease \
+            > "$work/github-release.json"
+          gh release download "$TAG" --dir "$work/assets" --pattern 'dues-*.tar.gz'
+          # The signature pins this digest: it must be there to pull.
+          image=$(jq -r '.image.name + "@" + .image.digest' "$work/dues-build.json")
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools inspect "$image" > /dev/null
+          docker logout ghcr.io
+          { echo "commit=$commit"; echo "image=$image"; } >> "$GITHUB_OUTPUT"
+      - name: Sign
+        run: |
+          node signer/release.mjs sign \
+            --build "$RUNNER_TEMP/in/dues-build.json" \
+            --assets "$RUNNER_TEMP/in/assets" \
+            --github-release "$RUNNER_TEMP/in/github-release.json" \
+            --commit "$COMMIT" \
+            --repo "$GITHUB_REPOSITORY" \
+            --out "$RUNNER_TEMP/dues-release.json"
+        env:
+          COMMIT: ${{ steps.inputs.outputs.commit }}
+          DUES_RELEASE_KEY: ${{ secrets.DUES_RELEASE_KEY }}
+      - run: gh release upload "$TAG" "$RUNNER_TEMP/dues-release.json" --clobber
+
+  # The image's moving tags follow what is announced, never ahead of it:
+  # `X.Y` is the highest published release of its line, `latest` the
+  # highest of all. A fix for an older line moves only its `X.Y`, and
+  # GitHub's latest release (which installs follow) stays on the highest.
+  tags:
+    needs: sign
+    runs-on: ubuntu-latest
+    # One release at a time decides what is highest.
+    concurrency:
+      group: release-tags
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ${{ needs.sign.outputs.image }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move latest and X.Y
+        run: |
+          tags=$(gh release list --exclude-drafts --exclude-pre-releases \
+            --limit 1000 --json tagName --jq '.[].tagName')
+          stable=$(printf '%s\n' "$tags" |
+            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)
+          line=${TAG%.*}
+          highest=$(echo "$stable" | tail -n 1)
+          highest_in_line=$(echo "$stable" | grep -E "^${line//./\\.}\.[0-9]+$" | tail -n 1)
+          name=${IMAGE%@*}
+          minor=${line#v}
+          echo "$TAG: highest $highest, highest of ${line} $highest_in_line" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$highest_in_line" = "$TAG" ]; then
+            docker buildx imagetools create -t "$name:$minor" "$IMAGE"
+          fi
+          if [ "$highest" = "$TAG" ]; then
+            docker buildx imagetools create -t "$name:latest" "$IMAGE"
+          fi
+          gh release edit "$highest" --latest
