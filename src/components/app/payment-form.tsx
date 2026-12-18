@@ -252,6 +252,8 @@ function PaymentForm({
   // Filled in from the account's last top-up, not typed: the next account
   // picked may replace it.
   const creditPrefilled = useRef(false)
+  // The credit's currency was held by typing, not picked.
+  const creditCurrencyHeld = useRef(false)
   // An older top-up's face value field stays while it is edited, and so
   // does one filled in when the card changes.
   const [faceTouched, setFaceTouched] = useState(false)
@@ -421,6 +423,17 @@ function PaymentForm({
   ) => {
     const current = defaultsState.current
     const last = hint?.byKind[current.kind]
+    // A credit another account filled in goes with the amount it came with.
+    if (
+      !last &&
+      current.kind === "top_up" &&
+      creditPrefilled.current &&
+      !current.amount
+    ) {
+      setCredit("")
+      setCreditCurrencyChoice(null)
+      creditPrefilled.current = false
+    }
     if (!last) return
     if ((clearedPlan || !current.plan) && last.planId)
       setPlan({ id: last.planId })
@@ -1184,9 +1197,16 @@ function PaymentForm({
                       setCredit(e.target.value)
                       creditPrefilled.current = false
                       // A typed credit keeps its currency when the price's
-                      // changes underneath it (another card, say).
-                      if (creditCurrencyChoice === null)
+                      // changes underneath it (another card, say); emptied,
+                      // it follows the price again unless one was picked.
+                      if (!e.target.value.trim()) {
+                        if (creditCurrencyHeld.current)
+                          setCreditCurrencyChoice(null)
+                        creditCurrencyHeld.current = false
+                      } else if (creditCurrencyChoice === null) {
                         setCreditCurrencyChoice(creditCurrency)
+                        creditCurrencyHeld.current = true
+                      }
                     }}
                     aria-invalid={touched && !!errors.credit}
                     aria-describedby={
@@ -1199,7 +1219,10 @@ function PaymentForm({
                   <FieldLabel>{t("form.currency")}</FieldLabel>
                   <Select
                     value={creditCurrency}
-                    onValueChange={(v) => setCreditCurrencyChoice(v as string)}
+                    onValueChange={(v) => {
+                      setCreditCurrencyChoice(v as string)
+                      creditCurrencyHeld.current = false
+                    }}
                   >
                     <SelectTrigger className="h-10! w-full">
                       <SelectValue />
