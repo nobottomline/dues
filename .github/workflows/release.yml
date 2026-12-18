@@ -98,7 +98,7 @@ jobs:
       # Signing would write the repository's name to the public Sigstore
       # log, so it waits until the repository is public.
       - if: ${{ !github.event.repository.private }}
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - if: ${{ !github.event.repository.private }}
         run: cosign sign --yes "$IMAGE@$DIGEST"
         env:
