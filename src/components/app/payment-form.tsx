@@ -252,8 +252,15 @@ function PaymentForm({
   // Filled in from the account's last top-up, not typed: the next account
   // picked may replace it.
   const creditPrefilled = useRef(false)
-  // The credit's currency was held by typing, not picked.
-  const creditCurrencyHeld = useRef(false)
+  // The credit's currency was picked by hand; otherwise it is the one a
+  // stored or prefilled credit came with, or else the default's.
+  const creditCurrencyPicked = useRef(
+    // A stored credit in another currency than the price was one.
+    Boolean(
+      base.creditCurrency &&
+      base.creditCurrency !== (base.faceCurrency ?? base.currency)
+    )
+  )
   // An older top-up's face value field stays while it is edited, and so
   // does one filled in when the card changes.
   const [faceTouched, setFaceTouched] = useState(false)
@@ -423,13 +430,12 @@ function PaymentForm({
   ) => {
     const current = defaultsState.current
     const last = hint?.byKind[current.kind]
-    // A credit another account filled in goes with the amount it came with.
-    if (
-      !last &&
-      current.kind === "top_up" &&
-      creditPrefilled.current &&
-      !current.amount
-    ) {
+    // A credit another account filled in goes with the amount it came with;
+    // one typed or with a picked currency stays.
+    const creditFree =
+      creditPrefilled.current ||
+      (!current.credit.trim() && !creditCurrencyPicked.current)
+    if (creditPrefilled.current && !current.amount) {
       setCredit("")
       setCreditCurrencyChoice(null)
       creditPrefilled.current = false
@@ -455,11 +461,7 @@ function PaymentForm({
       setAmount(toDecimalString(price.minor, price.currency))
       setCurrency(price.currency)
       // A service that keeps the same fee on every top-up credits the same.
-      // A credit typed here stays; one another account filled in goes.
-      if (
-        current.kind === "top_up" &&
-        (!current.credit.trim() || creditPrefilled.current)
-      ) {
+      if (current.kind === "top_up" && creditFree) {
         const kept = last.creditAmountMinor != null && last.creditCurrency
         setCredit(
           kept
@@ -1197,17 +1199,13 @@ function PaymentForm({
                     onChange={(e) => {
                       setCredit(e.target.value)
                       creditPrefilled.current = false
-                      // A typed credit keeps its currency when the price's
-                      // changes underneath it (another card, say); emptied,
-                      // it follows the price again unless one was picked.
-                      if (!e.target.value.trim()) {
-                        if (creditCurrencyHeld.current)
-                          setCreditCurrencyChoice(null)
-                        creditCurrencyHeld.current = false
-                      } else if (creditCurrencyChoice === null) {
-                        setCreditCurrencyChoice(creditCurrency)
-                        creditCurrencyHeld.current = true
-                      }
+                      // An empty credit stores nothing: its currency goes
+                      // back to the default's unless it was picked.
+                      if (
+                        !e.target.value.trim() &&
+                        !creditCurrencyPicked.current
+                      )
+                        setCreditCurrencyChoice(null)
                     }}
                     aria-invalid={touched && !!errors.credit}
                     aria-describedby={
@@ -1222,7 +1220,7 @@ function PaymentForm({
                     value={creditCurrency}
                     onValueChange={(v) => {
                       setCreditCurrencyChoice(v as string)
-                      creditCurrencyHeld.current = false
+                      creditCurrencyPicked.current = true
                       creditPrefilled.current = false
                     }}
                   >
