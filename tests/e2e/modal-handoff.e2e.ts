@@ -38,16 +38,19 @@ const record = (page: Page) =>
     }
     w.dims = seen
 
-    // Each held animation and where on the clock it started.
+    // Each held animation and where on the clock it started. Only running
+    // animations with a finite, non-zero length are held.
     const held = new Map<Animation, number>()
     let clock = 0
+    const end = (a: Animation) =>
+      Number(a.effect?.getComputedTiming().endTime ?? 0)
     const hold = () => {
       for (const a of document.getAnimations()) {
         if (
           held.has(a) ||
-          a.playState === "finished" ||
-          a.playState === "idle" ||
-          a.effect?.getComputedTiming().iterations === Infinity
+          a.playState !== "running" ||
+          !Number.isFinite(end(a)) ||
+          end(a) <= 0
         )
           continue
         held.set(a, clock - Number(a.currentTime ?? 0))
@@ -83,20 +86,21 @@ const record = (page: Page) =>
       seen.push({ dim: 1 - clear, leaving })
     }
 
+    // Each frame reads the clock's present, then moves it on: the first
+    // reading is the moment the recording began.
     let stopped = false
     const tick = () => {
       if (stopped) return
       hold()
-      clock += 1000 / 60
       for (const [a, start] of held) {
-        const end = Number(a.effect?.getComputedTiming().endTime ?? 0)
         if (a.playState === "idle") held.delete(a)
-        else if (clock - start >= end) {
+        else if (clock - start >= end(a)) {
           a.finish()
           held.delete(a)
         } else a.currentTime = clock - start
       }
       read()
+      clock += 1000 / 60
       requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
