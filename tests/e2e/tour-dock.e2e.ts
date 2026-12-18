@@ -82,6 +82,54 @@ async function clearOfTheBar(page: Page, where: string) {
   }).toPass({ timeout: 3000 })
 }
 
+/**
+ * Waits until the card and ring animations have finished and the page scroll
+ * plus the card, ring and row geometry stay unchanged past the spotlight's
+ * own scroll-rest window (6 frames).
+ */
+async function settled(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __tourDockSettle?: { last: string; still: number }
+    }
+    w.__tourDockSettle = { last: "", still: 0 }
+  })
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as {
+        __tourDockSettle: { last: string; still: number }
+      }
+      const card = document.querySelector('[role="dialog"]')
+      const ring = document.querySelector("[data-tour-ring]")
+      const row = document.querySelector('[data-tour="subs-live"]')
+      if (!card || !ring || !row) {
+        w.__tourDockSettle = { last: "", still: 0 }
+        return false
+      }
+      const done = [card, ring].every((el) =>
+        el
+          .getAnimations({ subtree: true })
+          .every((a) => a.playState !== "running")
+      )
+      if (!done) {
+        w.__tourDockSettle = { last: "", still: 0 }
+        return false
+      }
+      const rect = (el: Element) => {
+        const r = el.getBoundingClientRect()
+        return `${r.x},${r.y},${r.width},${r.height}`
+      }
+      const now = `${window.scrollY}|${rect(card)}|${rect(ring)}|${rect(row)}`
+      const state = w.__tourDockSettle
+      state.still = now === state.last ? state.still + 1 : 0
+      state.last = now
+      return state.still >= 10
+    },
+    undefined,
+    { polling: "raf", timeout: 10_000 }
+  )
+}
+
 let made: Walk
 let others: Awaited<ReturnType<typeof above>>
 
@@ -129,7 +177,7 @@ test("docks clear of a row at the very foot of the list", async ({ page }) => {
   // The scroll that lifts the row is smooth, so it lands after the card is
   // placed: what the card leaves clear has to still be clear once the page
   // has stopped moving.
-  await page.waitForTimeout(700)
+  await settled(page)
   expect(await framed(page), "once the page has stopped moving").toEqual({
     cardOffScreen: false,
     leadOffScreen: false,
