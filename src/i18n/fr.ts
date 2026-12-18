@@ -776,7 +776,7 @@ const messages: Messages = {
   "form.note": "Note",
   "form.notePlaceholder": "Tout ce qui mérite d’être retenu",
   "form.more": "Plus de détails",
-  "form.credited": "Crédité sur le solde",
+  "form.credited": "Crédité",
   "form.notCredited": "{amount} non crédités",
   "form.faceValue": "Valeur faciale",
   "form.faceValueHint":

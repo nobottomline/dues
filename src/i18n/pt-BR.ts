@@ -768,7 +768,7 @@ const messages: Messages = {
   "form.note": "Nota",
   "form.notePlaceholder": "Algo que vale lembrar",
   "form.more": "Mais detalhes",
-  "form.credited": "Creditado no saldo",
+  "form.credited": "Creditado",
   "form.notCredited": "{amount} não creditados",
   "form.faceValue": "Valor nominal",
   "form.faceValueHint":

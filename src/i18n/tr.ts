@@ -758,7 +758,7 @@ const messages: Messages = {
   "form.note": "Not",
   "form.notePlaceholder": "Hatırlamaya değer bir ayrıntı",
   "form.more": "Diğer ayrıntılar",
-  "form.credited": "Bakiyeye yüklenen",
+  "form.credited": "Yüklenen",
   "form.notCredited": "{amount} yüklenmedi",
   "form.faceValue": "Asıl fiyat",
   "form.faceValueHint":

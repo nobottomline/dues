@@ -697,7 +697,7 @@ const messages: Messages = {
   "form.note": "备注",
   "form.notePlaceholder": "任何值得记下的信息",
   "form.more": "更多详情",
-  "form.credited": "计入余额",
+  "form.credited": "到账",
   "form.notCredited": "{amount} 未计入",
   "form.faceValue": "标价面值",
   "form.faceValueHint": "卡或代充以本币种扣款时，另一币种的原价",

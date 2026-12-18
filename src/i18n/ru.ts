@@ -764,7 +764,7 @@ export const ru: Messages = {
   "form.note": "Заметка",
   "form.notePlaceholder": "Что стоит запомнить",
   "form.more": "Подробнее",
-  "form.credited": "Зачислено на баланс",
+  "form.credited": "Зачислено",
   "form.notCredited": "Не зачислено: {amount}",
   "form.faceValue": "Номинал",
   "form.faceValueHint":

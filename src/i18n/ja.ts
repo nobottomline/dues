@@ -745,7 +745,7 @@ const messages: Messages = {
   "form.note": "メモ",
   "form.notePlaceholder": "残しておきたいメモ",
   "form.more": "詳細項目",
-  "form.credited": "残高への入金額",
+  "form.credited": "入金額",
   "form.notCredited": "{amount} は入金されず",
   "form.faceValue": "表示価格",
   "form.faceValueHint":

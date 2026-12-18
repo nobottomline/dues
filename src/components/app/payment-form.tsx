@@ -40,6 +40,12 @@ import {
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group"
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -1147,32 +1153,40 @@ function PaymentForm({
           {kind === "top_up" && (
             <div className="grid grid-cols-[1fr_auto] gap-3">
               <Field data-invalid={touched && !!errors.credit}>
-                <div className="flex items-baseline justify-between gap-3">
-                  <FieldLabel htmlFor="pf-credit">
-                    {t("form.credited")}
-                  </FieldLabel>
+                <FieldLabel htmlFor="pf-credit">
+                  {t("form.credited")}
+                </FieldLabel>
+                <InputGroup className="h-10">
+                  <InputGroupInput
+                    id="pf-credit"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    placeholder={
+                      amountMinor !== null && creditCurrency === currency
+                        ? toDecimalString(amountMinor, currency)
+                        : "0"
+                    }
+                    value={credit}
+                    onChange={(e) => setCredit(e.target.value)}
+                    aria-invalid={touched && !!errors.credit}
+                    aria-describedby={
+                      notCreditedMinor !== null ? "pf-credit-kept" : undefined
+                    }
+                    className="tabular"
+                  />
                   {notCreditedMinor !== null && (
-                    <span className="truncate font-figure text-xs text-muted-foreground">
-                      {t("form.notCredited", {
-                        amount: f.money(notCreditedMinor, currency),
-                      })}
-                    </span>
+                    <InputGroupAddon align="inline-end" className="min-w-0">
+                      <InputGroupText
+                        id="pf-credit-kept"
+                        className="truncate font-figure text-xs"
+                      >
+                        {t("form.notCredited", {
+                          amount: f.money(notCreditedMinor, currency),
+                        })}
+                      </InputGroupText>
+                    </InputGroupAddon>
                   )}
-                </div>
-                <Input
-                  id="pf-credit"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder={
-                    amountMinor !== null && creditCurrency === currency
-                      ? toDecimalString(amountMinor, currency)
-                      : "0"
-                  }
-                  value={credit}
-                  onChange={(e) => setCredit(e.target.value)}
-                  aria-invalid={touched && !!errors.credit}
-                  className="h-10 tabular"
-                />
+                </InputGroup>
                 {touched && errors.credit && (
                   <FieldError>{errors.credit}</FieldError>
                 )}
