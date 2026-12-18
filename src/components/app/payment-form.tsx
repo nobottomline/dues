@@ -1188,6 +1188,7 @@ function PaymentForm({
                     autoComplete="off"
                     placeholder={
                       creditByDefault.minor !== null &&
+                      creditByDefault.minor >= 0 &&
                       creditCurrency === creditByDefault.currency
                         ? toDecimalString(creditByDefault.minor, creditCurrency)
                         : "0"
@@ -1222,6 +1223,7 @@ function PaymentForm({
                     onValueChange={(v) => {
                       setCreditCurrencyChoice(v as string)
                       creditCurrencyHeld.current = false
+                      creditPrefilled.current = false
                     }}
                   >
                     <SelectTrigger className="h-10! w-full">
