@@ -283,14 +283,33 @@ MoneyAccount 1──* Entry 1──* Split ──? Payment      (a bank charge t
   file with one compressed page inflated to 1.3 GB), so a release reads
   each PDF in a fresh worker thread of its own
   (`server/statement-worker.ts`), one file at a time, the next only once
-  the last thread is gone. The thread has a 256 MB heap limit, but the
-  library inflates streams into buffers outside the heap, so its heap and
-  buffers together are polled every 25 ms (the next reading only after the
-  last one answered) and the thread ends past 192 MB
-  (a 400-page statement peaks near 50 MB); with a 45-second deadline, a
-  file past either fails alone as "too much to read". A request waits at
-  most 10 seconds for its turn and is told the server is busy (503), so it
-  stays within a proxy's usual minute. The release bundle leaves out the
+  the last thread is gone. Its memory is bounded two ways, because the
+  library decodes in two ways, and both are required. Content streams,
+  fonts and character maps are inflated natively through
+  `DecompressionStream`, off the JavaScript thread and as fast as the CPU
+  allows; the thread replaces that global with one that counts every chunk
+  before the library sees it and stops at 192 MB in total and 96 MB in any
+  one stream (the library copies a stream's chunks into one buffer at its
+  end, so it briefly holds twice the stream), so that bound holds on any
+  CPU (`server/importers/inflate-cap.ts`). A stream past a cap is held
+  back, not failed: the library answers a failed `DecompressionStream` by
+  inflating the same stream again in JavaScript. Much never reaches the
+  native inflater at all: predictors, LZW, object streams, an image posing
+  as a font, a Flate stream whose header Node refuses but the library does
+  not (a window size past 32 KB, CINFO above 7), and from pdf.js 6.5 any
+  Flate stream under 1 KB compressed, which it inflates in JavaScript. All
+  of that, and the library's own objects, is bounded only by readings of
+  the thread's heap and buffers, which interrupt JavaScript: the first as
+  soon as the thread is online, then every 25 ms until it is gone (the
+  next only after the last one answered, and a reading the thread could
+  not give is asked for again, never the end of the watch); the thread
+  ends past 192 MB. Buffers count when they are allocated, before their
+  pages are touched, so one huge allocation is caught before it costs
+  memory. The heap itself is capped at 256 MB (a 400-page statement peaks
+  near 50 MB). With a 45-second deadline, a file past any of these fails
+  alone as "too much to read". A request waits at most 10 seconds for its
+  turn and is told the server is busy (503), so it stays within a proxy's
+  usual minute. The release bundle leaves out the
   in-process fallback that tests and `tsx` use, and with it the PDF
   library: a release without the worker file says so instead of reading on
   the server's own thread, and a worker that cannot load a chunk of its
@@ -303,7 +322,11 @@ immutable; a custom theme names a base and overrides roles with `#RRGGBB`
 values only. Values reach the page through fixed CSS custom properties
 (`themeCssVars`), both from React and from `public/theme-init.js`, which
 applies the cached palette before first paint and accepts only the same
-variable names. Each color also gets a `-rgb` companion with its channels
+variable names. Writing a theme turns transitions off for two frames
+(`theme-switching`) so colors switch at once, but only when a color or
+light and dark actually changes: with nothing cached, the first write puts
+the stylesheet's own default palette in place, and holding transitions off
+then took the app's first motion with it. Each color also gets a `-rgb` companion with its channels
 (`--brand-rgb: 169 79 42`) for browsers without `color-mix()`; see the
 Safari 15 decision below. Saving is per theme (`PUT /api/v1/themes/:id`) and checks
 WCAG contrast on the server.
@@ -446,8 +469,9 @@ later was not enough, as React may commit the two together. A
 shared scrim behind every modal was considered and dropped: a drawer's
 scrim follows its swipe, and a modal opened over another should still dim
 the one below. `tests/e2e/modal-handoff.e2e.ts` reads the dim and the
-leaving panel's content on every frame, for the desktop dialog and the
-phone's sheets, in Chromium and WebKit. The product tour's offer is part of
+leaving panel's content every sixtieth of a second of the animations' own
+time, for the desktop dialog and the phone's sheets, in Chromium and
+WebKit. The product tour's offer is part of
 the page, so it sits under every scrim and dims with the page; it used to
 float over them, bright beside a dialog and over the phone's search sheet.
 Toasts stay above: they answer what was just done in the dialog.
@@ -2048,6 +2072,47 @@ the session tests do. Tests about signing in still use
 the form. The setup also marks the owner's tour done: its offer lies under
 any dialog a test opens, where a press on Skip lands on the scrim, so only
 the tour's own test asks for it again.
+
+**End-to-end tests read motion on its own clock, not on painted frames.**
+A test that something stays still while it animates holds the animation
+and steps it through evenly spaced points of its timeline
+(`tests/e2e/opening.ts`), or moves every animation on by a sixtieth of a
+second of its own time each frame (`tests/e2e/modal-handoff.e2e.ts`), with
+a frame between points so the effects, observers and timers the change
+starts still run. The entrance walk never reads a point before as much
+real time has passed, so a change a timer makes mid-entrance is caught on
+a fast machine too, and a popup with no entrance, or a 0 ms one, fails
+there and then. One that waits for a
+scroll or an animation to reach a state watches for that state inside the
+page, on the frame it happens. Counting `requestAnimationFrame` frames, or
+acting a few round trips to the browser after a condition held, left the
+result to the machine: headless WebKit on a Linux runner paints a few
+frames a second while a glass dialog opens, and a busy runner let a smooth
+scroll finish before the test could stop it. Rejected: stretching
+animations with injected durations, and longer thresholds, which only
+move the line a slower machine crosses.
+
+**The CLA check runs without `pull_request_target`.** GitHub blocks that
+event in public repositories unless a repository policy allows it, and
+every CLA run ended in a startup failure once the repository went public.
+`cla-request.yml` runs on `pull_request` with no permissions and does
+nothing; `cla.yml` runs from the default branch on `workflow_run` when it
+finishes. Signing and an exact `recheck` comment still arrive through
+`issue_comment`. The logic lives in `.github/scripts/cla.mjs`, tested in
+`tests/cla.test.ts`, and every job checks out the default branch for it,
+never the pull request. A `resolve` job finds the open pull requests whose
+head is the run's commit (a fork's are not listed on the run, so they are
+looked up by branch and head repository); the jobs after it queue on that
+number, the same group a comment on the pull request uses, so a signature
+and a push never race. The status is success on a commit only when every
+pull request with that head passes, and the signatures are read again
+before a failure is posted. Only the job for a signing comment may write
+contents (the signatures branch); the others can post statuses and
+comments and read. A first-time contributor's fork waits for a maintainer
+to approve its workflows before the check runs, as CI does. Rejected: a
+repository policy that lets `pull_request_target` through for `cla.yml`,
+which works but turns a security default off in a setting nobody sees in
+review.
 
 **Writes after a session ends.** A reset, sign-out or block can commit
 between the arrival check and the write. The router reads the body, then
