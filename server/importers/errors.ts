@@ -10,3 +10,6 @@ export class StatementBusyError extends StatementError {
     super("The server is busy reading statements: try again shortly")
   }
 }
+
+/** Why a PDF that would take more memory or time than a statement fails. */
+export const TOO_MUCH_TO_READ = "The PDF has too much to read"

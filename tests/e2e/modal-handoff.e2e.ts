@@ -4,13 +4,26 @@ import { signIn } from "./owner-session"
 // A command in ⌘K that opens a dialog: the palette's scrim hands over to the
 // dialog's without a dip (two crossfading scrims brightened the page by up
 // to half, a visible flash), and a leaving panel keeps its content until it
-// has gone (it used to fade out empty). Read from computed styles on every
-// frame, so it does not depend on capture speed. Opens dialogs and cancels
-// them; leaves no data behind.
+// has gone (it used to fade out empty). Read from computed styles, on a
+// clock of the animations' own (see `record`), so it depends neither on
+// capture speed nor on the frame rate. Opens dialogs and cancels them;
+// leaves no data behind.
 
 type Sample = { dim: number; leaving: number[] }
 
-/** Starts recording, every frame, the dim all scrims add up to. */
+/**
+ * Starts recording the dim all scrims add up to, and the content of every
+ * panel on its way out.
+ *
+ * Every animation that starts from here on is held and moved on by a
+ * sixtieth of a second of its own time each frame, then read: a 150 ms
+ * fade is read about nine times however few frames the browser paints.
+ * Read on the frames as they come, headless WebKit on a Linux runner,
+ * which paints a few a second while glass panels cross, let the whole
+ * fade pass between two of them. Timers and promises still run in real
+ * time, and an animation's end still ends it: the panel leaves when its
+ * fade is over, on this clock.
+ */
 const record = (page: Page) =>
   page.evaluate(() => {
     const alpha = (color: string) => {
@@ -18,10 +31,43 @@ const record = (page: Page) =>
       return parts.length > 3 ? Number(parts[3]) : 1
     }
     const seen: Sample[] = []
-    const w = window as unknown as { dims: Sample[]; stop: boolean }
+    const w = window as unknown as {
+      dims: Sample[]
+      stop: () => Sample[]
+      moving: () => number
+    }
     w.dims = seen
-    w.stop = false
-    const tick = () => {
+
+    // Each held animation and where on the clock it started. Only running
+    // animations with a finite, non-zero length are held.
+    const held = new Map<Animation, number>()
+    let clock = 0
+    const end = (a: Animation) =>
+      Number(a.effect?.getComputedTiming().endTime ?? 0)
+    const hold = () => {
+      for (const a of document.getAnimations()) {
+        if (
+          held.has(a) ||
+          a.playState !== "running" ||
+          !Number.isFinite(end(a)) ||
+          end(a) <= 0
+        )
+          continue
+        held.set(a, clock - Number(a.currentTime ?? 0))
+        a.pause()
+      }
+    }
+    // Animations are created as styles change, between frames: held there
+    // before they have moved, however late the next frame comes.
+    const watch = new MutationObserver(hold)
+    watch.observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    })
+    hold()
+
+    const read = () => {
       let clear = 1
       for (const el of document.querySelectorAll<HTMLElement>(
         '[data-slot$="-overlay"]'
@@ -38,28 +84,56 @@ const record = (page: Page) =>
         .filter((el) => Number(getComputedStyle(el).opacity) > 0.05)
         .map((el) => el.innerText.trim().length)
       seen.push({ dim: 1 - clear, leaving })
-      if (!w.stop) requestAnimationFrame(tick)
+    }
+
+    // Each frame reads the clock's present, then moves it on: the first
+    // reading is the moment the recording began.
+    let stopped = false
+    const tick = () => {
+      if (stopped) return
+      hold()
+      for (const [a, start] of held) {
+        if (a.playState === "idle") held.delete(a)
+        else if (clock - start >= end(a)) {
+          a.finish()
+          held.delete(a)
+        } else a.currentTime = clock - start
+      }
+      read()
+      clock += 1000 / 60
+      requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
+
+    w.moving = () => held.size
+    w.stop = () => {
+      stopped = true
+      watch.disconnect()
+      for (const a of held.keys()) if (a.playState !== "idle") a.finish()
+      held.clear()
+      return seen
+    }
   })
 
 const stop = (page: Page) =>
-  page.evaluate(() => {
-    const w = window as unknown as { dims: Sample[]; stop: boolean }
-    w.stop = true
-    return w.dims
-  })
+  page.evaluate(() => (window as unknown as { stop: () => Sample[] }).stop())
 
-/** Waits out every running animation (endless ones aside). */
+/**
+ * Waits out every animation (endless ones aside): the running ones, and
+ * those `record` holds, until its clock has taken them to their end.
+ */
 const settled = (page: Page) =>
-  page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every(
-        (a) =>
-          a.playState !== "running" ||
-          a.effect?.getComputedTiming().iterations === Infinity
-      )
+  page.waitForFunction(
+    () =>
+      ((window as unknown as { moving?: () => number }).moving?.() ?? 0) ===
+        0 &&
+      document
+        .getAnimations()
+        .every(
+          (a) =>
+            a.playState !== "running" ||
+            a.effect?.getComputedTiming().iterations === Infinity
+        )
   )
 
 const COMMANDS = [

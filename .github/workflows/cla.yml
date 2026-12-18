@@ -1,208 +1,140 @@
 # Asks everyone who wrote a commit in a pull request to sign CLA.md once.
-# Signatures live in signatures.json on the cla-signatures branch.
+# Signatures live in signatures.json on the cla-signatures branch. The
+# logic is .github/scripts/cla.mjs, with tests in tests/cla.test.ts.
 #
-# pull_request_target and issue_comment run this file from the default
-# branch with a write token. The job never checks out or runs the pull
-# request's code, and reads comment text only from the event payload.
+# A pull request reaches this workflow through cla-request.yml: that one
+# runs on `pull_request` with no permissions and does nothing, and this one
+# runs from the default branch once it has finished, with a token that can
+# post the status and the comment. GitHub blocks `pull_request_target` in
+# public repositories by default; this split needs no exception to that
+# policy. A first-time contributor's pull request from a fork waits for a
+# maintainer to approve its workflows, the CLA request among them.
+#
+# Every job checks out the default branch, for the script, and never the
+# pull request: comment text and branch names are read from the event and
+# the API, as data.
 name: CLA
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [CLA request]
+    types: [completed]
   issue_comment:
     types: [created]
 
-permissions:
-  contents: write
-  pull-requests: write
-  statuses: write
+permissions: {}
 
-concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: false
+env:
+  ALLOWLIST: ${{ vars.CLA_ALLOWLIST || format('{0},dependabot[bot],github-actions[bot]', github.repository_owner) }}
 
 jobs:
-  cla:
+  # Which pull requests the event is about. A run from a fork's pull
+  # request names only its commit, so the number comes from here, and the
+  # jobs below queue on it with the comments on the same pull request.
+  resolve:
     if: >-
-      github.event_name == 'pull_request_target' ||
-      (github.event.issue.pull_request &&
-        (contains(github.event.comment.body, 'recheck') ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.path == '.github/workflows/cla-request.yml') ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        (github.event.comment.body == 'recheck' ||
          contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA')))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.find.outputs.number }}
+      numbers: ${{ steps.find.outputs.numbers }}
     steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          ALLOWLIST: ${{ vars.CLA_ALLOWLIST || format('{0},dependabot[bot],github-actions[bot]', github.repository_owner) }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: find
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const PHRASE = "I have read the CLA Document and I hereby sign the CLA"
-            const VERSION = "1.0"
-            const BRANCH = "cla-signatures"
-            const FILE = "signatures.json"
-            const MARK = "<!-- dues-cla -->"
-            const { owner, repo } = context.repo
-            const claUrl = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CLA.md`
-            const allowed = new Set(
-              process.env.ALLOWLIST.split(",")
-                .map((login) => login.trim().toLowerCase())
-                .filter(Boolean)
-            )
+            const { resolve } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/cla.mjs`)
+            await resolve({ github, context, core })
 
-            const pr =
-              context.payload.pull_request ??
-              (await github.rest.pulls.get({
-                owner,
-                repo,
-                pull_number: context.payload.issue.number,
-              })).data
-            if (pr.state !== "open") return
-
-            // Everyone who must sign: the opener and every commit author.
-            // A commit whose email is not on a GitHub account has no author
-            // to ask, so it blocks until it is re-authored.
-            const signers = new Map()
-            const unlinked = []
-            const need = (user) => {
-              if (!allowed.has(user.login.toLowerCase()))
-                signers.set(user.id, user.login)
-            }
-            need(pr.user)
-            const commits = await github.paginate(github.rest.pulls.listCommits, {
-              owner,
-              repo,
-              pull_number: pr.number,
-              per_page: 100,
-            })
-            for (const commit of commits) {
-              if (commit.author) need(commit.author)
-              else unlinked.push(commit.sha.slice(0, 7))
-            }
-
-            async function load() {
-              try {
-                const { data } = await github.rest.repos.getContent({
-                  owner,
-                  repo,
-                  path: FILE,
-                  ref: BRANCH,
-                })
-                const json = Buffer.from(data.content, "base64").toString("utf8")
-                return { sha: data.sha, signed: JSON.parse(json).signed }
-              } catch (error) {
-                if (error.status === 404) return { sha: undefined, signed: [] }
-                throw error
-              }
-            }
-
-            let { signed } = await load()
-
-            // A signing comment from someone this pull request still needs.
-            const comment = context.payload.comment
-            if (
-              comment &&
-              comment.body.trim() === PHRASE &&
-              signers.has(comment.user.id) &&
-              !signed.some((s) => s.id === comment.user.id)
-            ) {
-              const entry = {
-                login: comment.user.login,
-                id: comment.user.id,
-                cla: VERSION,
-                pullRequest: pr.number,
-                comment: comment.html_url,
-                signedAt: comment.created_at,
-              }
-              // Another pull request may write the file at the same time:
-              // reread and retry when the update loses that race.
-              for (let attempt = 1; ; attempt++) {
-                const file = await load()
-                signed = file.signed
-                if (signed.some((s) => s.id === entry.id)) break
-                const next = { signed: [...signed, entry] }
-                try {
-                  await github.rest.repos.createOrUpdateFileContents({
-                    owner,
-                    repo,
-                    path: FILE,
-                    branch: BRANCH,
-                    sha: file.sha,
-                    message: `chore(cla): ${entry.login} signs CLA ${VERSION} in #${pr.number}`,
-                    content: Buffer.from(JSON.stringify(next, null, 2) + "\n").toString("base64"),
-                  })
-                  signed = next.signed
-                  break
-                } catch (error) {
-                  if (attempt >= 5 || ![409, 422].includes(error.status)) throw error
-                }
-              }
-            }
-
-            const signedIds = new Set(signed.map((s) => s.id))
-            const missing = [...signers]
-              .filter(([id]) => !signedIds.has(id))
-              .map(([, login]) => login)
-            const ok = missing.length === 0 && unlinked.length === 0
-
-            await github.rest.repos.createCommitStatus({
-              owner,
-              repo,
-              sha: pr.head.sha,
-              context: "CLA",
-              state: ok ? "success" : "failure",
-              description: ok
-                ? "Everyone has signed the CLA"
-                : missing.length > 0
-                  ? `Waiting for ${missing.length} signature(s)`
-                  : "Some commits are not linked to a GitHub account",
-              target_url: claUrl,
+  # Posts the status and keeps the bot's comment up to date.
+  check:
+    needs: resolve
+    if: >-
+      needs.resolve.outputs.number != '' &&
+      !(github.event_name == 'issue_comment' &&
+        contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    concurrency:
+      group: cla-${{ github.event.issue.number || needs.resolve.outputs.number }}
+      cancel-in-progress: false
+      # By default a newer pending job replaces a waiting one, which would
+      # drop a signature queued behind a running check.
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NUMBERS: ${{ needs.resolve.outputs.numbers }}
+        with:
+          script: |
+            const { check } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/cla.mjs`)
+            await check({
+              github,
+              context,
+              numbers: JSON.parse(process.env.NUMBERS),
+              allowlist: process.env.ALLOWLIST,
+              canSign: false,
             })
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner,
-              repo,
-              issue_number: pr.number,
-              per_page: 100,
+  # A signing comment: the only job that may write the signatures file.
+  sign:
+    needs: resolve
+    if: >-
+      needs.resolve.outputs.number != '' &&
+      github.event_name == 'issue_comment' &&
+      contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    concurrency:
+      group: cla-${{ github.event.issue.number || needs.resolve.outputs.number }}
+      cancel-in-progress: false
+      # By default a newer pending job replaces a waiting one, which would
+      # drop a signature queued behind a running check.
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NUMBERS: ${{ needs.resolve.outputs.numbers }}
+        with:
+          script: |
+            const { check } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/cla.mjs`)
+            await check({
+              github,
+              context,
+              numbers: JSON.parse(process.env.NUMBERS),
+              allowlist: process.env.ALLOWLIST,
+              canSign: true,
             })
-            const previous = comments.find(
-              (c) => c.user.login === "github-actions[bot]" && c.body.startsWith(MARK)
-            )
-
-            let body
-            if (ok) {
-              if (!previous) return
-              body = `${MARK}\nEveryone in this pull request has signed the [CLA](${claUrl}). Thank you!`
-            } else {
-              const lines = [
-                MARK,
-                `Thank you for your pull request. Before it can be merged, everyone who wrote a commit in it signs the [Contributor License Agreement](${claUrl}) once. You keep the copyright on your work.`,
-              ]
-              if (missing.length > 0)
-                lines.push(
-                  "",
-                  `To sign, post this exact comment: \`${PHRASE}\``,
-                  "",
-                  `Still to sign: ${missing.map((login) => `@${login}`).join(", ")}`
-                )
-              if (unlinked.length > 0)
-                lines.push(
-                  "",
-                  `Commits ${unlinked.join(", ")} use an email that is not on any GitHub account. Add that email to your account, or re-author the commits, then comment \`recheck\`.`
-                )
-              body = lines.join("\n")
-            }
-
-            if (previous && previous.body === body) return
-            if (previous)
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: previous.id,
-                body,
-              })
-            else
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: pr.number,
-                body,
-              })
