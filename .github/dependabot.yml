@@ -9,6 +9,12 @@ updates:
       # Minor and patch updates land together; majors one by one.
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # The types follow the lowest Node release we support (`engines` in
+      # package.json), so code that needs a newer runtime fails to compile.
+      # Raise them by hand together with that floor.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -17,3 +23,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # The image runs a Node LTS line. Odd majors never become one.
+      - dependency-name: node
+        versions: [">= 25, < 26", ">= 27, < 28", ">= 29, < 30", ">= 31, < 32"]
