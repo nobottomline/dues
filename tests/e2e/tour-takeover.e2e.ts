@@ -134,27 +134,57 @@ test("keeps the card with its section when the person stops the step's scroll", 
   await expect(card).toBeVisible()
   await pointsAtWindow(page, "settled")
 
+  const home = await page.evaluate(() => window.scrollY)
+
   // The page carried down without the person: the step brings its section
-  // back, smoothly. Halfway there the person scrolls themselves, which
-  // stops that scroll where it is.
-  await page.evaluate(() => window.scrollTo({ top: 400, behavior: "instant" }))
-  await expect
-    .poll(() => page.evaluate(() => window.scrollY), { intervals: [16] })
-    .toBeLessThan(360)
-  // A wheel is the person taking over; Safari also stops the step's own
-  // scroll right there, which an instant scroll to the same spot stands in
-  // for here.
-  await page.mouse.move(640, 400)
-  await page.mouse.wheel(0, 1)
-  await page.evaluate(() =>
-    window.scrollTo({ top: window.scrollY, behavior: "instant" })
+  // back, smoothly. While it is under way the person scrolls themselves,
+  // halfway back, which stops the step's scroll. Watched from inside the
+  // page, so the person takes over on the frame the step's scroll is first
+  // seen moving: a few round trips to the browser later, a busy runner has
+  // let that scroll run to its end, and there is nothing left to stop.
+  //
+  // This covers how the step reacts to the person's wheel, not how a real
+  // wheel reaches the page: the event is dispatched on the window, where
+  // the step listens, because a synthetic wheel over the walk's glass does
+  // not reach the page in headless Chromium.
+  const { start, from, to } = await page.evaluate(
+    (home) =>
+      new Promise<{ start: number; from: number; to: number }>((done, fail) => {
+        window.scrollTo({ top: 400, behavior: "instant" })
+        const start = window.scrollY
+        let frame = 0
+        const timer = setTimeout(() => {
+          cancelAnimationFrame(frame)
+          fail(new Error("the step never brought its section back"))
+        }, 5000)
+        const watch = () => {
+          const from = window.scrollY
+          if (from >= start) {
+            frame = requestAnimationFrame(watch)
+            return
+          }
+          clearTimeout(timer)
+          // Their own scroll stops the step's, in every browser.
+          window.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }))
+          window.scrollTo({
+            top: Math.round((start + home) / 2),
+            behavior: "instant",
+          })
+          done({ start, from, to: window.scrollY })
+        }
+        frame = requestAnimationFrame(watch)
+      }),
+    home
   )
+  expect(start, "the page carried well away from the section").toBeGreaterThan(
+    home + 20
+  )
+  expect(from, "the step's scroll is still under way").toBeGreaterThan(home + 1)
   // The step leaves the page where the person put it, rather than taking
-  // it back to the top…
-  const stopped = await settled(page)
-  expect(stopped).toBeGreaterThan(20)
+  // it back to where its own scroll was headed…
+  expect(await settled(page)).toBe(to)
   await page.waitForTimeout(500)
-  expect(await page.evaluate(() => window.scrollY)).toBe(stopped)
+  expect(await page.evaluate(() => window.scrollY)).toBe(to)
   // …and its card goes with the section, not to where the section would
   // have stood had the step's own scroll run to its end.
   await pointsAtWindow(page, "after the person took over")
