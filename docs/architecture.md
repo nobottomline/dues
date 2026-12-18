@@ -322,7 +322,11 @@ immutable; a custom theme names a base and overrides roles with `#RRGGBB`
 values only. Values reach the page through fixed CSS custom properties
 (`themeCssVars`), both from React and from `public/theme-init.js`, which
 applies the cached palette before first paint and accepts only the same
-variable names. Each color also gets a `-rgb` companion with its channels
+variable names. Writing a theme turns transitions off for two frames
+(`theme-switching`) so colors switch at once, but only when a color or
+light and dark actually changes: with nothing cached, the first write puts
+the stylesheet's own default palette in place, and holding transitions off
+then took the app's first motion with it. Each color also gets a `-rgb` companion with its channels
 (`--brand-rgb: 169 79 42`) for browsers without `color-mix()`; see the
 Safari 15 decision below. Saving is per theme (`PUT /api/v1/themes/:id`) and checks
 WCAG contrast on the server.
@@ -2075,7 +2079,10 @@ and steps it through evenly spaced points of its timeline
 (`tests/e2e/opening.ts`), or moves every animation on by a sixtieth of a
 second of its own time each frame (`tests/e2e/modal-handoff.e2e.ts`), with
 a frame between points so the effects, observers and timers the change
-starts still run. One that waits for a
+starts still run. The entrance walk never reads a point before as much
+real time has passed, so a change a timer makes mid-entrance is caught on
+a fast machine too, and a popup with no entrance, or a 0 ms one, fails
+there and then. One that waits for a
 scroll or an animation to reach a state watches for that state inside the
 page, on the frame it happens. Counting `requestAnimationFrame` frames, or
 acting a few round trips to the browser after a condition held, left the
