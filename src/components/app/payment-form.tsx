@@ -248,13 +248,13 @@ function PaymentForm({
   // A top-up's credit when the service kept part of the charge; empty means
   // all of it. Its currency follows the price until chosen.
   const [credit, setCredit] = useState(
-    !split && base.creditAmountMinor != null && base.creditCurrency
+    base.creditAmountMinor != null && base.creditCurrency
       ? toDecimalString(base.creditAmountMinor, base.creditCurrency)
       : ""
   )
   const [creditCurrencyChoice, setCreditCurrencyChoice] = useState<
     string | null
-  >(!split ? (base.creditCurrency ?? null) : null)
+  >(base.creditCurrency ?? null)
   const [externalId, setExternalId] = useState(
     editing ? (base.externalId ?? "") : ""
   )
@@ -662,11 +662,13 @@ function PaymentForm({
     amount:
       amountMinor === null || amountMinor < 0 ? t("form.invalidAmount") : null,
     face:
-      !cardCurrency && faceAmount && faceMinor === null
+      !cardCurrency && faceAmount && (faceMinor === null || faceMinor < 0)
         ? t("form.invalidAmount")
         : null,
     credit:
-      kind === "top_up" && credit.trim() && creditMinor === null
+      kind === "top_up" &&
+      credit.trim() &&
+      (creditMinor === null || creditMinor < 0)
         ? t("form.invalidAmount")
         : null,
     charged:
@@ -1609,43 +1611,46 @@ function PaymentForm({
               </div>
               {/* A top-up says what it credited above; an older one
                   that kept it as a face value still shows it. */}
-              {!cardCurrency && (kind !== "top_up" || faceAmount) && (
-                <Field data-invalid={!!errors.face}>
-                  <FieldLabel htmlFor="pf-face">
-                    {t("form.faceValue")}
-                  </FieldLabel>
-                  <div className="grid grid-cols-[1fr_6rem] gap-3">
-                    <Input
-                      id="pf-face"
-                      inputMode="decimal"
-                      value={faceAmount}
-                      onChange={(e) => setFaceAmount(e.target.value)}
-                      placeholder="100"
-                    />
-                    <Select
-                      value={faceCurrency}
-                      onValueChange={(v) => setFaceCurrency(v as string)}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {/* A record's own price currency is listed even
+              {!cardCurrency &&
+                (kind !== "top_up" || base.faceAmountMinor != null) && (
+                  <Field data-invalid={!!errors.face}>
+                    <FieldLabel htmlFor="pf-face">
+                      {t("form.faceValue")}
+                    </FieldLabel>
+                    <div className="grid grid-cols-[1fr_6rem] gap-3">
+                      <Input
+                        id="pf-face"
+                        inputMode="decimal"
+                        value={faceAmount}
+                        onChange={(e) => setFaceAmount(e.target.value)}
+                        placeholder="100"
+                      />
+                      <Select
+                        value={faceCurrency}
+                        onValueChange={(v) => setFaceCurrency(v as string)}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {/* A record's own price currency is listed even
                             when it is not one of the common ones. */}
-                        {(currencies.includes(faceCurrency)
-                          ? currencies
-                          : [...currencies, faceCurrency]
-                        ).map((c) => (
-                          <SelectItem key={c} value={c}>
-                            {c}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <FieldDescription>{t("form.faceValueHint")}</FieldDescription>
-                </Field>
-              )}
+                          {(currencies.includes(faceCurrency)
+                            ? currencies
+                            : [...currencies, faceCurrency]
+                          ).map((c) => (
+                            <SelectItem key={c} value={c}>
+                              {c}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <FieldDescription>
+                      {t("form.faceValueHint")}
+                    </FieldDescription>
+                  </Field>
+                )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field>
                   <FieldLabel htmlFor="pf-ext">

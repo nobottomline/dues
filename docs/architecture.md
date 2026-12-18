@@ -83,9 +83,12 @@ Payment ──? Payment          (refundOf, duplicateOf)
   An account's remaining credit is derived per currency from its top-ups
   (their credit, else their face value, else their amount) less
   balance-paid charges. A refund of a top-up to the card takes back the
-  share of that credit matching the share of the charge it returns. An
-  account opened by a top-up does not renew until its first subscription
-  is recorded through the compose write, which turns renewal on.
+  share of that credit matching the share of the charge it returns (by
+  the price when both carry one, since a card in another currency returns
+  it at a new rate), never more than all of it. An account opened by a
+  top-up does not renew until its first paid subscription is recorded
+  through the compose write, which turns renewal on; an account holding
+  anything but top-ups keeps the renewal it has.
 - `source` + `externalId`: unique together, so re-importing a file is
   idempotent.
 

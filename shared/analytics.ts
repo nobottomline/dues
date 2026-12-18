@@ -1058,15 +1058,16 @@ export function topUpCredit(
 
 /**
  * The share of a top-up's charge a refund returns, compared in a currency
- * both carry (the card's, else the price's); null when they share none.
+ * both carry: the price's first, since a card in another currency returns
+ * it at that day's rate; else the card's. Null when they share none.
  */
 function refundShare(refund: LedgerRow, topUp: LedgerRow): number | null {
   const sides = (r: LedgerRow) =>
     [
-      [r.currency, r.amountMinor],
       ...(r.faceCurrency && r.faceAmountMinor != null
         ? [[r.faceCurrency, r.faceAmountMinor]]
         : []),
+      [r.currency, r.amountMinor],
     ] as [CurrencyCode, number][]
   for (const [currency, paid] of sides(topUp)) {
     if (paid <= 0) continue

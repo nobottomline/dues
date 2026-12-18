@@ -545,6 +545,41 @@ describe("the balance itself", () => {
     expect(s.balance).toEqual([{ currency: "USD", amountMinor: 0 }])
   })
 
+  it("measures a refund at another day's rate by the price it returns", () => {
+    const old = pay({
+      kind: "top_up",
+      amountMinor: 100_000,
+      currency: "RUB",
+      faceAmountMinor: 1292,
+      faceCurrency: "USD",
+    })
+    const credited = pay({
+      kind: "top_up",
+      amountMinor: 100_000,
+      currency: "RUB",
+      faceAmountMinor: 1292,
+      faceCurrency: "USD",
+      creditAmountMinor: 1000,
+      creditCurrency: "USD",
+    })
+    // The whole price back, fewer roubles: the rouble rose since.
+    const back = (topUp: Payment) =>
+      pay({
+        kind: "refund",
+        amountMinor: 95_000,
+        currency: "RUB",
+        faceAmountMinor: 1292,
+        faceCurrency: "USD",
+        refundOfId: topUp.id,
+      })
+    expect(summarize([old, back(old)]).balance).toEqual([
+      { currency: "USD", amountMinor: 0 },
+    ])
+    expect(summarize([credited, back(credited)]).balance).toEqual([
+      { currency: "USD", amountMinor: 0 },
+    ])
+  })
+
   it("is empty for an account that never used one", () => {
     expect(summarize([pay({ amountMinor: 500 })]).balance).toEqual([])
   })
@@ -715,6 +750,72 @@ describe("a top-up that credits less than it charged", () => {
     expect(report.errors).toEqual([
       "Payment credit-sub: only a top-up adds credit",
     ])
+  })
+
+  it("leaves renewal off on an account the owner switched off", async () => {
+    const svc = (
+      await call("/api/v1/services", { body: { name: "Year Pass" } })
+    ).json.id
+    const off = (
+      await call("/api/v1/accounts", {
+        body: { serviceId: svc, label: "Once", renewal: "off" },
+      })
+    ).json.id
+    const subscribe = (status: string) =>
+      call("/api/v1/payments/compose", {
+        body: {
+          service: { id: svc },
+          account: { id: off },
+          payment: {
+            kind: "subscription",
+            status,
+            paidOn: today,
+            amountMinor: 4800,
+            currency: "USD",
+            methodId: null,
+          },
+        },
+      })
+    expect((await subscribe("paid")).status).toBe(201)
+    const renewal = (id: string) =>
+      sqlite
+        .prepare("select renewal from accounts where id = ?")
+        .pluck()
+        .get(id)
+    expect(renewal(off)).toBe("off")
+
+    // Opened by a top-up, a void subscription does not turn renewal on yet.
+    const opened = (
+      await call("/api/v1/payments/compose", {
+        body: {
+          service: { name: "Prepaid Tool" },
+          payment: {
+            kind: "top_up",
+            paidOn: today,
+            amountMinor: 500,
+            currency: "USD",
+            methodId: null,
+          },
+        },
+      })
+    ).json.accountId as string
+    const sub = (status: string) =>
+      call("/api/v1/payments/compose", {
+        body: {
+          service: { name: "Prepaid Tool" },
+          account: { id: opened },
+          payment: {
+            kind: "subscription",
+            status,
+            paidOn: today,
+            amountMinor: 500,
+            currency: "USD",
+            fromBalance: true,
+          },
+        },
+      })
+    expect((await sub("void")).status).toBe(201)
+    expect(renewal(opened)).toBe("off")
   })
 
   it("keeps the credit to top-ups and whole", async () => {

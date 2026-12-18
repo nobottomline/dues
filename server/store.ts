@@ -1203,22 +1203,25 @@ export class Store {
           }).id
       }
       // An account opened by a top-up does not renew; its first subscription
-      // (often bought from that balance) makes it one that does.
-      if (!input.id && input.payment.kind === "subscription") {
+      // that takes effect (often bought from that balance) makes it one that
+      // does. One the owner switched off themselves holds other records or
+      // none, and stays off.
+      if (
+        !input.id &&
+        input.payment.kind === "subscription" &&
+        input.payment.status === "paid" &&
+        !input.payment.duplicateOfId
+      ) {
         const account = this.requireAccount(accountId)
-        if (
-          account.renewal === "off" &&
-          !this.db
-            .select({ id: payments.id })
-            .from(payments)
-            .where(
-              and(
-                eq(payments.accountId, accountId),
-                eq(payments.kind, "subscription")
-              )
-            )
-            .get()
-        )
+        const kinds =
+          account.renewal === "off"
+            ? this.db
+                .selectDistinct({ kind: payments.kind })
+                .from(payments)
+                .where(eq(payments.accountId, accountId))
+                .all()
+            : []
+        if (kinds.length === 1 && kinds[0].kind === "top_up")
           this.updateAccount(accountId, { renewal: "manual" })
       }
 
