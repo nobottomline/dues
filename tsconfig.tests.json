@@ -5,6 +5,7 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "customConditions": ["node"],
     "types": ["node", "vite/client"],
     "allowArbitraryExtensions": true,
     "allowImportingTsExtensions": true,
