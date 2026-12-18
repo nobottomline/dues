@@ -232,10 +232,10 @@ jobs:
             --limit 1000 --json tagName --jq '.[].tagName')
           highest=$(printf '%s\n' "$tags" |
             { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
-          latest=true
+          latest_args=()
           if [ -n "$highest" ] && [ "$(printf '%s\n%s\n' "$highest" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
             echo "$GITHUB_REF_NAME is older than $highest: not the latest release" >> "$GITHUB_STEP_SUMMARY"
-            latest=false
+            latest_args=(--latest=false)
           fi
           # Only "not found" means there is no draft yet; any other error
           # stops here rather than drafting the release twice.
@@ -245,10 +245,12 @@ jobs:
               exit 1
             fi
             gh release upload "$GITHUB_REF_NAME" release/* --clobber
-            gh release edit "$GITHUB_REF_NAME" --latest="$latest"
+            if [ "${#latest_args[@]}" -gt 0 ]; then
+              gh release edit "$GITHUB_REF_NAME" "${latest_args[@]}"
+            fi
           elif [ "$state" = "release not found" ]; then
             gh release create "$GITHUB_REF_NAME" release/* \
-              --draft --verify-tag --generate-notes --latest="$latest"
+              --draft --verify-tag --generate-notes "${latest_args[@]}"
           else
             echo "$state" >&2
             exit 1

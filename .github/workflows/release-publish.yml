@@ -152,13 +152,31 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Move latest and X.Y
         run: |
-          tags=$(gh release list --exclude-drafts --exclude-pre-releases \
-            --limit 1000 --json tagName --jq '.[].tagName')
-          stable=$(printf '%s\n' "$tags" |
-            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)
+          stable=""
+          for attempt in 1 2 3 4 5; do
+            tags=$(gh release list --exclude-drafts --exclude-pre-releases \
+              --limit 1000 --json tagName --jq '.[].tagName')
+            stable=$(printf '%s\n' "$tags" |
+              { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)
+            if grep -Fxq "$TAG" <<<"$stable"; then
+              break
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              sleep 3
+            fi
+          done
+          if ! grep -Fxq "$TAG" <<<"$stable"; then
+            echo "Published release $TAG is not visible in gh release list yet; re-run release-publish.yml once it appears" >&2
+            exit 1
+          fi
           line=${TAG%.*}
-          highest=$(echo "$stable" | tail -n 1)
-          highest_in_line=$(echo "$stable" | grep -E "^${line//./\\.}\.[0-9]+$" | tail -n 1)
+          highest=$(printf '%s\n' "$stable" | tail -n 1)
+          highest_in_line=$(printf '%s\n' "$stable" |
+            { grep -E "^${line//./\\.}\.[0-9]+$" || true; } | tail -n 1)
+          if [ -z "$highest" ] || [ -z "$highest_in_line" ]; then
+            echo "Could not determine highest release for $TAG (highest='$highest', highest_in_line='$highest_in_line')" >&2
+            exit 1
+          fi
           name=${IMAGE%@*}
           minor=${line#v}
           echo "$TAG: highest $highest, highest of ${line} $highest_in_line" >> "$GITHUB_STEP_SUMMARY"
