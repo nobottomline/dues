@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Worker } from "node:worker_threads"
 import { logger } from "../logger"
-import { StatementBusyError, StatementError } from "./errors"
+import { StatementBusyError, StatementError, TOO_MUCH_TO_READ } from "./errors"
 
 /**
  * Reading a PDF is the PDF library's work, and a small file can make it
@@ -13,7 +13,8 @@ import { StatementBusyError, StatementError } from "./errors"
  *
  * - the heap limit bounds what the library keeps as JavaScript objects;
  * - the buffers it inflates streams into live outside that heap, so the
- *   thread's heap and buffers together are polled and the thread ends past
+ *   thread's heap and buffers together are read every `POLL_MS` from the
+ *   moment the thread runs until it is gone, and the thread ends past
  *   `MEMORY_MB`;
  * - a deadline bounds the time.
  *
@@ -44,7 +45,7 @@ const MAX_WAITING = 4
 const MAX_WAIT_MS = 10_000
 const POLL_MS = 25
 
-const tooMuch = () => new StatementError("The PDF has too much to read")
+const tooMuch = () => new StatementError(TOO_MUCH_TO_READ)
 
 /**
  * Codes of code that could not be loaded: a release missing a chunk of
@@ -139,8 +140,11 @@ export function pdfReader(options: PdfReaderOptions): Read {
         deadlineMs
       )
       deadline.unref()
-      // The next look is scheduled once the last one has answered, so a
-      // thread too busy to answer at once never has several pending.
+      // The next reading is asked for once the last one has answered, so a
+      // thread too busy to answer at once never has several pending. It
+      // starts once the thread runs: before that there is nothing to read,
+      // and a reading the thread could not give (it is starting or
+      // stopping) is simply asked for again, never the end of the watch.
       const measure = () => {
         poll = setTimeout(() => {
           worker.getHeapStatistics().then(
@@ -149,12 +153,16 @@ export function pdfReader(options: PdfReaderOptions): Read {
                 finish(() => reject(tooMuch()))
               else if (!done) measure()
             },
-            () => undefined // The thread has ended: its own event says how.
+            () => {
+              if (!done) measure()
+            }
           )
         }, POLL_MS)
         poll.unref()
       }
-      measure()
+      worker.once("online", () => {
+        if (!done) measure()
+      })
       worker.once(
         "message",
         (m: {

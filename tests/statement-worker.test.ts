@@ -34,31 +34,25 @@ beforeAll(async () => {
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-/** A one-page PDF whose content stream is `content`, deflated. */
-function pdf(content: Buffer, width = 300): Uint8Array {
-  const stream = deflateSync(content, { level: 9 })
-  const objects: (string | null)[] = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`,
-    null,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ]
+type PdfObject = string | { dict: string; data: Buffer }
+
+/** A PDF of `objects` (the first one the catalog), numbered from 1. */
+function assemble(objects: PdfObject[]): Uint8Array {
   const parts = [Buffer.from("%PDF-1.4\n")]
   const offsets: number[] = []
   let length = parts[0].length
   objects.forEach((body, i) => {
     offsets.push(length)
     const part =
-      body === null
-        ? Buffer.concat([
+      typeof body === "string"
+        ? Buffer.from(`${i + 1} 0 obj\n${body}\nendobj\n`)
+        : Buffer.concat([
             Buffer.from(
-              `${i + 1} 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`
+              `${i + 1} 0 obj\n<< /Length ${body.data.length} ${body.dict} >>\nstream\n`
             ),
-            stream,
+            body.data,
             Buffer.from("\nendstream\nendobj\n"),
           ])
-        : Buffer.from(`${i + 1} 0 obj\n${body}\nendobj\n`)
     parts.push(part)
     length += part.length
   })
@@ -74,17 +68,138 @@ function pdf(content: Buffer, width = 300): Uint8Array {
   return new Uint8Array(Buffer.concat(parts))
 }
 
+/**
+ * A one-page PDF whose content streams are `content`, deflated (with
+ * `parms` as their decode parameters), in the standard Helvetica or in
+ * a font whose program is `fontFile`.
+ */
+function pdf(
+  content: Buffer | Buffer[],
+  {
+    width = 300,
+    parms = "",
+    fontFile,
+  }: { width?: number; parms?: string; fontFile?: PdfObject } = {}
+): Uint8Array {
+  const streams = (Array.isArray(content) ? content : [content]).map(
+    (c): PdfObject => ({
+      dict: `/Filter /FlateDecode${parms && ` /DecodeParms ${parms}`}`,
+      data: deflateSync(c, { level: 9 }),
+    })
+  )
+  const first = fontFile ? 7 : 5
+  return assemble([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 200] /Contents [${streams
+      .map((_, i) => `${i + first} 0 R`)
+      .join(" ")}] /Resources << /Font << /F1 4 0 R >> >> >>`,
+    ...(fontFile
+      ? [
+          "<< /Type /Font /Subtype /Type1 /BaseFont /Test /FirstChar 32 /LastChar 126 /Widths [] /FontDescriptor 5 0 R >>",
+          "<< /Type /FontDescriptor /FontName /Test /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile 6 0 R >>",
+          fontFile,
+        ]
+      : ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]),
+    ...streams,
+  ])
+}
+
+/**
+ * A 156-byte baseline JPEG that claims 20 000 × 20 000 gray pixels: one
+ * quantization table, one-code Huffman tables (every block empty), a few
+ * bytes of scan. Decoding it takes 800 MB.
+ */
+function hugeJpeg() {
+  const segment = (marker: number, body: number[]) => [
+    0xff,
+    marker,
+    (body.length + 2) >> 8,
+    (body.length + 2) & 0xff,
+    ...body,
+  ]
+  const side = [20_000 >> 8, 20_000 & 0xff]
+  const oneCode = (table: number) => [table, 1, ...Array<number>(16).fill(0)]
+  return Buffer.from([
+    0xff,
+    0xd8,
+    ...segment(0xdb, [0, ...Array<number>(64).fill(1)]),
+    ...segment(0xc0, [8, ...side, ...side, 1, 1, 0x11, 0]),
+    ...segment(0xc4, oneCode(0x00)),
+    ...segment(0xc4, oneCode(0x10)),
+    ...segment(0xda, [1, 1, 0, 0, 63, 0]),
+    ...Array<number>(16).fill(0),
+    0xff,
+    0xd9,
+  ])
+}
+
 const text = (lines: string[]) =>
   Buffer.from(
     `BT /F1 12 Tf 20 150 Td ${lines.map((l) => `(${l}) Tj 0 -20 Td`).join(" ")} ET`
   )
 
+const spaces = (mb: number) => Buffer.alloc(mb * 1024 * 1024, 0x20)
+
 /**
  * 612 KB that inflate to 600 MB of spaces around one word: the library
  * keeps every inflated byte in buffers outside the JavaScript heap.
  */
-const inflating = () =>
-  pdf(Buffer.concat([text(["x"]), Buffer.alloc(600 * 1024 * 1024, 0x20)]))
+const inflating = () => pdf(Buffer.concat([text(["x"]), spaces(600)]))
+
+/**
+ * The same 600 MB behind a PNG predictor (each 1 000-byte row tagged
+ * "none"), which the library decodes in JavaScript rather than through the
+ * native inflater: only the memory readings can end it.
+ */
+const predicted = () => {
+  const row = (bytes: Buffer) => Buffer.concat([Buffer.from([0]), bytes])
+  const head = row(Buffer.from(text(["x"]).toString().padEnd(1_000, " ")))
+  const blank = row(Buffer.alloc(1_000, 0x20))
+  return pdf(Buffer.concat([head, ...Array<Buffer>(600 * 1024).fill(blank)]), {
+    parms: "<< /Predictor 12 /Columns 1000 >>",
+  })
+}
+
+/** A thread that takes its file and never answers, for the guard alone. */
+const silent = () => {
+  const file = join(dir, "silent.mjs")
+  writeFileSync(
+    file,
+    [
+      'import { parentPort } from "node:worker_threads"',
+      "parentPort.once('message', () => setInterval(() => undefined, 1_000))",
+    ].join("\n")
+  )
+  return pathToFileURL(file)
+}
+
+type Reading = Awaited<
+  ReturnType<import("node:worker_threads").Worker["getHeapStatistics"]>
+>
+/** Memory readings answered by `answer` (the n-th, from 1) instead. */
+async function readings<T>(
+  answer: (n: number) => Promise<Partial<Reading>>,
+  run: () => Promise<T>
+) {
+  const { Worker } = await import("node:worker_threads")
+  const real = Worker.prototype.getHeapStatistics
+  let asked = 0
+  Worker.prototype.getHeapStatistics = () =>
+    answer(++asked).then((r) => ({
+      used_heap_size: 0,
+      external_memory: 0,
+      ...r,
+    })) as Promise<Reading>
+  try {
+    return await run()
+  } finally {
+    Worker.prototype.getHeapStatistics = real
+  }
+}
+
+const MB = 1024 * 1024
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe("statement text", () => {
   it("cuts a long baseline as it builds it", async () => {
@@ -93,7 +208,7 @@ describe("statement text", () => {
     const content = Buffer.from(
       `BT /F1 12 Tf 20 150 Td ${"(abcd) Tj ".repeat(40_000)} 0 -20 Td (next) Tj ET`
     )
-    const lines = await readPdfLines(pdf(content, 2_000_000))
+    const lines = await readPdfLines(pdf(content, { width: 2_000_000 }))
     expect(lines[0]).toHaveLength(2_000)
     expect(lines[0].startsWith("abcdabcd")).toBe(true)
     expect(lines[1]).toBe("next")
@@ -118,17 +233,65 @@ describe("statement worker", () => {
       new StatementError("The PDF has too much to read")
     )
     // Ended near the 192 MB budget, not after the whole 600 MB.
-    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * 1024 * 1024)
+    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
     expect(performance.now() - started).toBeLessThan(10_000)
     // The next file reads as usual.
     expect(await read(pdf(text(["after"])))).toEqual(["after"])
   })
 
+  it("ends a file the library decodes in JavaScript by its memory", async () => {
+    const bytes = predicted()
+    expect(bytes.length).toBeLessThan(1_500_000)
+    const read = pdfReader({ worker })
+    const rss = process.memoryUsage().rss
+    await expect(read(bytes)).rejects.toThrow(
+      new StatementError("The PDF has too much to read")
+    )
+    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
+  })
+
+  it("ends a file whose font program is a huge image by its memory", async () => {
+    // A font or character map may be any stream, an image too: the library
+    // decodes it to read the text, and a few bytes claim 800 MB.
+    const jpeg = hugeJpeg()
+    expect(jpeg.length).toBe(156)
+    const read = pdfReader({ worker })
+    const rss = process.memoryUsage().rss
+    await expect(
+      read(
+        pdf(text(["x"]), {
+          fontFile: { dict: "/Filter /DCTDecode", data: jpeg },
+        })
+      )
+    ).rejects.toThrow(new StatementError("The PDF has too much to read"))
+    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
+  })
+
+  it("keeps watching a thread that could not give a reading", async () => {
+    // A thread still starting (or busy stopping) answers "not running";
+    // that once ended the watch, and a large file then read unchecked.
+    const notRunning = Object.assign(new Error("Worker instance not running"), {
+      code: "ERR_WORKER_NOT_RUNNING",
+    })
+    const read = pdfReader({ worker: silent() })
+    let asked = 0
+    await expect(
+      readings(
+        (n) => {
+          asked = n
+          return n === 1
+            ? Promise.reject(notRunning)
+            : Promise.resolve({ external_memory: 193 * MB })
+        },
+        () => read(pdf(text(["x"])))
+      )
+    ).rejects.toThrow(new StatementError("The PDF has too much to read"))
+    expect(asked).toBe(2)
+  })
+
   it("says the server is busy rather than keep a request waiting", async () => {
     const read = pdfReader({ worker, maxWaiting: 1, maxWaitMs: 50 })
-    const slow = pdf(
-      Buffer.concat([text(["slow"]), Buffer.alloc(100 * 1024 * 1024, 0x20)])
-    )
+    const slow = pdf(Buffer.concat([text(["slow"]), spaces(100)]))
     const first = read(slow)
     // One may wait; it gives up after 50 ms rather than outlive a proxy.
     const second = read(slow)
@@ -172,39 +335,59 @@ describe("statement worker", () => {
     expect(most).toBe(1)
   })
 
-  it("never has two memory readings of a thread pending at once", async () => {
+  it("reads one file at a time, each thread gone before the next", async () => {
+    const read = pdfReader({ worker })
     const { Worker } = await import("node:worker_threads")
-    const measure = Worker.prototype.getHeapStatistics
+    const live = new Set<number>()
+    let most = 0
+    const start = Worker.prototype.postMessage
+    const watch = (w: InstanceType<typeof Worker>) => {
+      // A thread's id reads -1 once it has ended.
+      const id = w.threadId
+      live.add(id)
+      most = Math.max(most, live.size)
+      w.once("exit", () => live.delete(id))
+    }
+    Worker.prototype.postMessage = function (
+      this: InstanceType<typeof Worker>,
+      ...args
+    ) {
+      watch(this)
+      return start.apply(this, args as Parameters<typeof start>)
+    }
+    try {
+      const files = ["one", "two", "three"].map((l) => pdf(text([l])))
+      expect(await Promise.all(files.map((f) => read(f)))).toEqual([
+        ["one"],
+        ["two"],
+        ["three"],
+      ])
+    } finally {
+      Worker.prototype.postMessage = start
+    }
+    expect(most).toBe(1)
+  })
+
+  it("never has two memory readings of a thread pending at once", async () => {
+    // A thread busy with a large file answers late: 100 ms against a
+    // reading every 25 ms. The third reading is over the budget.
     let pending = 0
     let most = 0
     let asked = 0
-    // A thread busy with a large file answers late: 100 ms against a
-    // reading every 25 ms.
-    Worker.prototype.getHeapStatistics = function (
-      this: InstanceType<typeof Worker>
-    ) {
-      asked++
-      pending++
-      most = Math.max(most, pending)
-      const answer = measure.call(this)
-      return new Promise((resolve, reject) =>
-        setTimeout(() => {
+    const read = pdfReader({ worker: silent() })
+    await expect(
+      readings(
+        async (n) => {
+          asked = n
+          most = Math.max(most, ++pending)
+          await delay(100)
           pending--
-          answer.then(resolve, reject)
-        }, 100)
+          return { used_heap_size: n === 3 ? 193 * MB : MB }
+        },
+        () => read(pdf(text(["x"])))
       )
-    }
-    try {
-      const read = pdfReader({ worker })
-      await read(
-        pdf(
-          Buffer.concat([text(["slow"]), Buffer.alloc(80 * 1024 * 1024, 0x20)])
-        )
-      )
-    } finally {
-      Worker.prototype.getHeapStatistics = measure
-    }
-    expect(asked).toBeGreaterThan(1)
+    ).rejects.toThrow(new StatementError("The PDF has too much to read"))
+    expect(asked).toBe(3)
     expect(most).toBe(1)
   })
 
