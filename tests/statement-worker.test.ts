@@ -312,49 +312,27 @@ describe("statement worker", () => {
   })
 
   it("says the server is busy rather than keep a request waiting", async () => {
-    const read = pdfReader({ worker, maxWaiting: 1, maxWaitMs: 50 })
-    const slow = pdf(Buffer.concat([text(["slow"]), spaces(100)]))
-    const first = read(slow)
-    // One may wait; it gives up after 50 ms rather than outlive a proxy.
-    const second = read(slow)
-    // The queue is full: refused at once.
-    const third = read(slow)
-    await expect(third).rejects.toBeInstanceOf(StatementBusyError)
-    await expect(second).rejects.toBeInstanceOf(StatementBusyError)
-    await first.catch(() => undefined)
-  })
-
-  it("reads one file at a time, each thread gone before the next", async () => {
-    const read = pdfReader({ worker })
-    const { Worker } = await import("node:worker_threads")
-    const live = new Set<number>()
-    let most = 0
-    const start = Worker.prototype.postMessage
-    const watch = (w: InstanceType<typeof Worker>) => {
-      // A thread's id reads -1 once it has ended.
-      const id = w.threadId
-      live.add(id)
-      most = Math.max(most, live.size)
-      w.once("exit", () => live.delete(id))
-    }
-    Worker.prototype.postMessage = function (
-      this: InstanceType<typeof Worker>,
-      ...args
-    ) {
-      watch(this)
-      return start.apply(this, args as Parameters<typeof start>)
-    }
-    try {
-      const files = ["one", "two", "three"].map((l) => pdf(text([l])))
-      expect(await Promise.all(files.map((f) => read(f)))).toEqual([
-        ["one"],
-        ["two"],
-        ["three"],
-      ])
-    } finally {
-      Worker.prototype.postMessage = start
-    }
-    expect(most).toBe(1)
+    // The first file holds the reader (its thread never answers) until its
+    // memory reading goes over the budget, after the others have their say.
+    let over = false
+    const read = pdfReader({ worker: silent(), maxWaiting: 1, maxWaitMs: 50 })
+    await readings(
+      () => Promise.resolve({ used_heap_size: over ? 193 * MB : MB }),
+      async () => {
+        const bytes = pdf(text(["x"]))
+        const first = read(bytes)
+        // One may wait; it gives up after 50 ms rather than outlive a proxy.
+        const second = read(bytes)
+        // The queue is full: refused at once.
+        const third = read(bytes)
+        await expect(third).rejects.toBeInstanceOf(StatementBusyError)
+        await expect(second).rejects.toBeInstanceOf(StatementBusyError)
+        over = true
+        await expect(first).rejects.toThrow(
+          new StatementError("The PDF has too much to read")
+        )
+      }
+    )
   })
 
   it("reads one file at a time, each thread gone before the next", async () => {
