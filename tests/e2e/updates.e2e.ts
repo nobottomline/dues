@@ -287,15 +287,49 @@ test("without an updater, the commands to update by hand", async ({ page }) => {
   await expect(block.getByRole("link", { name: "How to update" })).toBeVisible()
 })
 
-/** The open dialog's box, to check that nothing in it moves. */
+/**
+ * The progress dialog's box, to check that nothing in it moves. Read from
+ * the dialog that holds the status: the confirmation it replaces is a
+ * dialog too, and stays in the page while it fades out.
+ */
 const box = (page: Page) =>
   page.evaluate(() => {
-    const el = document.querySelector<HTMLElement>(
-      "[data-slot=dialog-content],[data-slot=drawer-popup]"
-    )!
+    const el = document
+      .querySelector("[data-testid=update-status]")!
+      .closest<HTMLElement>(
+        "[data-slot=dialog-content],[data-slot=drawer-popup]"
+      )!
     const r = el.getBoundingClientRect()
     return { top: Math.round(r.top), height: Math.round(r.height) }
   })
+
+/**
+ * The progress dialog's box once it has opened: the only dialog left on
+ * the page, past its starting style, and with nothing of its entrance
+ * still running. Waited for rather than timed: on a slow runner the
+ * confirmation was still fading out, or the sheet still sliding in, when
+ * a fixed pause ran out.
+ */
+async function openedBox(page: Page) {
+  await page.waitForFunction(() => {
+    const popups = document.querySelectorAll<HTMLElement>(
+      "[data-slot=dialog-content],[data-slot=drawer-popup]"
+    )
+    const popup = popups[0]
+    return (
+      popups.length === 1 &&
+      !popup!.hasAttribute("data-starting-style") &&
+      popup!
+        .getAnimations({ subtree: true })
+        .every(
+          (a) =>
+            a.playState !== "running" ||
+            a.effect?.getComputedTiming().iterations === Infinity
+        )
+    )
+  })
+  return box(page)
+}
 
 test("the update from the button to the new release's notes", async ({
   page,
@@ -313,8 +347,7 @@ test("the update from the button to the new release's notes", async ({
   const progress = page.getByRole("dialog", { name: "Update to v1.3.0" })
   const status = progress.getByTestId("update-status")
   await expect(status).toContainText("Waiting for the updater")
-  await page.waitForTimeout(400)
-  const opened = await box(page)
+  const opened = await openedBox(page)
 
   const steps = progress.getByRole("listitem")
   server.state = {
@@ -528,8 +561,7 @@ test.describe("on a phone", () => {
       "aria-current",
       "step"
     )
-    await page.waitForTimeout(700)
-    const opened = await box(page)
+    const opened = await openedBox(page)
     server.state = { ...server.state, run: run({ step: "start" }) }
     await expect(sheet.getByRole("listitem").nth(4)).toHaveAttribute(
       "aria-current",
