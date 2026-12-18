@@ -27,6 +27,7 @@ RUN --mount=type=cache,target=/src/.cache/pdf-fonts \
     case "$TARGETARCH" in \
       amd64) export DUES_PREBUILD_TARGET=linux-x64 ;; \
       arm64) export DUES_PREBUILD_TARGET=linux-arm64 ;; \
+      *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac && \
     npm run build:server && \
     find dist -name '*.map' -delete
