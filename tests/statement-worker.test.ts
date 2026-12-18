@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { deflateSync } from "node:zlib"
+import { deflateSync, inflateSync } from "node:zlib"
 import { build } from "esbuild"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { StatementBusyError, StatementError } from "../server/importers"
@@ -80,12 +80,22 @@ function pdf(
     width = 300,
     parms = "",
     fontFile,
-  }: { width?: number; parms?: string; fontFile?: PdfObject } = {}
+    header,
+  }: {
+    width?: number
+    parms?: string
+    fontFile?: PdfObject
+    /** The two zlib header bytes, in place of the usual ones. */
+    header?: [number, number]
+  } = {}
 ): Uint8Array {
   const streams = (Array.isArray(content) ? content : [content]).map(
     (c): PdfObject => ({
       dict: `/Filter /FlateDecode${parms && ` /DecodeParms ${parms}`}`,
-      data: deflateSync(c, { level: 9 }),
+      data: ((data) =>
+        header ? Buffer.concat([Buffer.from(header), data.subarray(2)]) : data)(
+        deflateSync(c, { level: 9 })
+      ),
     })
   )
   const first = fontFile ? 7 : 5
@@ -161,6 +171,15 @@ const predicted = () => {
     parms: "<< /Predictor 12 /Columns 1000 >>",
   })
 }
+
+/**
+ * The 600 MB again, with a zlib header that claims a 64 KB window (CINFO
+ * 8, past the format's 7). The native inflater refuses it at the first
+ * byte; the library, which does not check the window, inflates it in
+ * JavaScript instead.
+ */
+const wideWindow = (mb = 600) =>
+  pdf(Buffer.concat([text(["x"]), spaces(mb)]), { header: [0x88, 0x1c] })
 
 /** A thread that takes its file and never answers, for the guard alone. */
 const silent = () => {
@@ -324,6 +343,30 @@ describe("statement worker", () => {
     const bytes = predicted()
     expect(bytes.length).toBeLessThan(1_500_000)
     const read = pdfReader({ worker })
+    const rss = process.memoryUsage().rss
+    await expect(read(bytes)).rejects.toThrow(
+      new StatementError("The PDF has too much to read")
+    )
+    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
+  })
+
+  it("ends a file the native inflater refuses by its memory", async () => {
+    // Node's inflater (behind DecompressionStream) refuses the header...
+    const zlibStream = Buffer.concat([
+      Buffer.from([0x88, 0x1c]),
+      deflateSync(spaces(1)).subarray(2),
+    ])
+    expect(() => inflateSync(zlibStream)).toThrow(/window size/)
+    // ...so the library reads it in JavaScript, past the cap.
+    const read = pdfReader({ worker })
+    expect(
+      await readings(
+        () => Promise.resolve({}),
+        () => read(wideWindow(1))
+      )
+    ).toEqual(["x"])
+    const bytes = wideWindow()
+    expect(bytes.length).toBeLessThan(700_000)
     const rss = process.memoryUsage().rss
     await expect(read(bytes)).rejects.toThrow(
       new StatementError("The PDF has too much to read")
