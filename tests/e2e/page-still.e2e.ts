@@ -320,6 +320,10 @@ test("folds the sidebar without switching a page's layout mid-move", async ({
   await signIn(page, "/settings?section=general")
   // The page and at least one settings row: containers that switch.
   await expect(page.locator("main .fold-hold").nth(1)).toBeVisible()
+  // The theme applied as the app starts turns transitions off for two
+  // frames; a slow runner can still be inside them here, and a fold then
+  // has nothing to seek.
+  await expect(page.locator("html")).not.toHaveClass(/\btheme-switching\b/)
   const fold = async () => {
     const { rest, end, pages, moves, samples } = await page.evaluate(
       async () => {
