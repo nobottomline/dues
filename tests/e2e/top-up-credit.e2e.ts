@@ -6,9 +6,7 @@ import { skipTour } from "./people"
 // $12.92 price and $10 on the balance. Editing it keeps the credit and the
 // balance follows what was typed. Invented service and amounts.
 
-test("keeps what a top-up credited through an edit", async ({
-  page,
-}) => {
+test("keeps what a top-up credited through an edit", async ({ page }) => {
   await skipTour(page)
   await signIn(page)
   const name = `Credits ${Date.now().toString(36)}`
