@@ -29,14 +29,18 @@ export type OpeningSample = {
  * The entrance is held from the moment the popup gets it, before it has
  * run a millisecond, and moved to each point in turn with a frame between
  * points, so effects, observers and timers the opening starts still run as
- * the walk goes on. Reading on the frames a browser happens to paint
- * instead leaves the result to its frame rate: headless WebKit on a Linux
- * runner paints a few frames a second while a glass dialog opens, so a
- * short entrance could pass between two frames with nothing read.
+ * the walk goes on. A point is never read before as much real time has
+ * passed since the entrance began: a change a timer makes during the
+ * entrance is on screen by the point it belongs to, however fast frames
+ * come. Reading on the frames a browser happens to paint instead leaves
+ * the result to its frame rate: headless WebKit on a Linux runner paints a
+ * few frames a second while a glass dialog opens, so a short entrance could
+ * pass between two frames with nothing read.
  *
- * The walk begins once the popup has every part. A popup that never
- * animates in is never read: it showed up at once, which is a defect of
- * its own.
+ * Only running animations with a length are held. The walk begins once
+ * the popup has every part; a popup that is past its starting style with
+ * nothing to hold showed up at once (or in 0 ms), which is a defect of its
+ * own and fails at once, as does anything else that goes wrong in the walk.
  *
  * Places are read from layout offsets, not from bounding rects. While an
  * entrance runs on the compositor, WebKit works out a rect from the live
@@ -60,6 +64,7 @@ export const recordOpening = (page: Page, popup: string, parts: string[]) =>
       const w = window as unknown as {
         openingSamples: Sample[]
         openingEnded?: boolean
+        openingError?: string
       }
       w.openingSamples = samples
 
@@ -85,21 +90,26 @@ export const recordOpening = (page: Page, popup: string, parts: string[]) =>
             }
           }),
         })
-      const finite = (a: Animation) =>
-        a.effect?.getComputedTiming().iterations !== Infinity
+      const end = (a: Animation) =>
+        Number(a.effect?.getComputedTiming().endTime ?? 0)
+      /** Running, and over in a finite, non-zero time. */
+      const entering = (a: Animation) =>
+        a.playState === "running" && Number.isFinite(end(a)) && end(a) > 0
 
       // Every animation of the popup's own, held at the walk's point. One
       // that starts later in the walk (a transition the opening sets off a
       // frame in) joins it there.
       const held = new Set<Animation>()
       let time = 0
+      let began = 0
       const hold = () => {
         const el = find()
         if (!el) return
         for (const a of el.getAnimations()) {
-          if (held.has(a) || !finite(a)) continue
+          if (held.has(a) || !entering(a)) continue
           a.pause()
           a.currentTime = time
+          if (held.size === 0) began = performance.now()
           held.add(a)
         }
       }
@@ -118,35 +128,37 @@ export const recordOpening = (page: Page, popup: string, parts: string[]) =>
         for (;;) {
           hold()
           const el = find()
-          if (el && held.size && parts.every((sel) => el.querySelector(sel)))
-            break
+          if (el && parts.every((sel) => el.querySelector(sel))) {
+            if (held.size) break
+            if (!el.hasAttribute("data-starting-style"))
+              throw new Error("the popup showed up without an entrance")
+          }
           await frame()
         }
         for (let step = 0; step <= steps; step++) {
           hold()
-          const end = Math.max(
-            ...[...held].map((a) =>
-              Number(a.effect?.getComputedTiming().endTime ?? 0)
-            )
-          )
-          time = (end * step) / steps
+          for (const a of held) if (a.playState === "idle") held.delete(a)
+          if (!held.size) throw new Error("the entrance was cancelled")
+          const length = Math.max(...[...held].map(end))
+          if (!(length > 0)) throw new Error("the entrance takes no time")
+          time = (length * step) / steps
+          // Not ahead of the real clock: timers the opening set run first.
+          while (performance.now() - began < time) await frame()
           for (const a of held) a.currentTime = time
           read(find()!, step / steps)
           await frame()
         }
         watch.disconnect()
         for (const a of held) if (a.playState !== "idle") a.finish()
-        while (
-          find()
-            ?.getAnimations()
-            .some((a) => a.playState === "running" && finite(a))
-        )
-          await frame()
+        while (find()?.getAnimations().some(entering)) await frame()
         await frame()
         read(find()!, "end")
         w.openingEnded = true
       }
-      void walk()
+      walk().catch((error: unknown) => {
+        watch.disconnect()
+        w.openingError = error instanceof Error ? error.message : String(error)
+      })
     },
     { popup, parts, steps: OPENING_STEPS }
   )
@@ -154,18 +166,25 @@ export const recordOpening = (page: Page, popup: string, parts: string[]) =>
 /**
  * The readings of the entrance, once it has ended, checked to cover every
  * point of it. The walk takes a frame a point, which a slow runner paints
- * a few of a second, hence the wait longer than the usual one.
+ * a few of a second, hence the wait longer than the usual one; a walk that
+ * fails says why at once.
  */
 export const openingSamples = async (page: Page) => {
+  const state = () =>
+    page.evaluate(() => {
+      const w = window as unknown as {
+        openingEnded?: boolean
+        openingError?: string
+      }
+      return w.openingError ?? (w.openingEnded ? "ended" : "walking")
+    })
   await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () => (window as unknown as { openingEnded?: boolean }).openingEnded
-        ),
-      { message: "the popup animates in, then stops", timeout: 15_000 }
-    )
-    .toBe(true)
+    .poll(state, {
+      message: "the popup animates in, then stops",
+      timeout: 15_000,
+    })
+    .not.toBe("walking")
+  expect(await state(), "the walk through the entrance").toBe("ended")
   const samples = await page.evaluate(
     () =>
       (window as unknown as { openingSamples: OpeningSample[] }).openingSamples
