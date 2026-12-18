@@ -1,14 +1,24 @@
 # Asks everyone who wrote a commit in a pull request to sign CLA.md once.
 # Signatures live in signatures.json on the cla-signatures branch.
 #
-# pull_request_target and issue_comment run this file from the default
-# branch with a write token. The job never checks out or runs the pull
-# request's code, and reads comment text only from the event payload.
+# A pull request reaches this workflow through cla-request.yml: that one
+# runs on `pull_request` with the pull request's read-only token and does
+# nothing, and this one runs from the default branch once it has finished,
+# with a token that can post the status and the comment. GitHub blocks
+# `pull_request_target` in public repositories by default; this split needs
+# no exception to that policy. A first-time contributor's pull request from
+# a fork waits for a maintainer to approve its workflows, the CLA request
+# among them.
+#
+# The job never checks out or runs the pull request's code, and reads
+# comment text and branch names only from the event payload and the API,
+# as data.
 name: CLA
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [CLA request]
+    types: [completed]
   issue_comment:
     types: [created]
 
@@ -17,14 +27,17 @@ permissions:
   pull-requests: write
   statuses: write
 
+# One run at a time for a pull request. A run from a fork's pull request
+# knows only its commit until it has asked the API, so it queues by that.
 concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: cla-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
   cla:
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request') ||
       (github.event.issue.pull_request &&
         (contains(github.event.comment.body, 'recheck') ||
          contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA')))
@@ -48,14 +61,33 @@ jobs:
                 .filter(Boolean)
             )
 
-            const pr =
-              context.payload.pull_request ??
-              (await github.rest.pulls.get({
+            // The pull request a comment was left on, or the open one whose
+            // head the CLA request ran for. A run lists the pull requests of
+            // its own repository only, so one from a fork is looked up by
+            // its branch. None when a newer push has moved the head on: the
+            // run for that push answers instead.
+            async function pullRequest() {
+              if (context.payload.issue)
+                return (await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: context.payload.issue.number,
+                })).data
+              const run = context.payload.workflow_run
+              const from = run.head_repository?.owner?.login
+              if (!from) return undefined
+              const open = await github.paginate(github.rest.pulls.list, {
                 owner,
                 repo,
-                pull_number: context.payload.issue.number,
-              })).data
-            if (pr.state !== "open") return
+                state: "open",
+                head: `${from}:${run.head_branch}`,
+                per_page: 100,
+              })
+              return open.find((pr) => pr.head.sha === run.head_sha)
+            }
+
+            const pr = await pullRequest()
+            if (!pr || pr.state !== "open") return
 
             // Everyone who must sign: the opener and every commit author.
             // A commit whose email is not on a GitHub account has no author

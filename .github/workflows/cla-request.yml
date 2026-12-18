@@ -1,0 +1,16 @@
+# Asks cla.yml to check a pull request's CLA signatures. This run has the
+# pull request's read-only token and does nothing itself; cla.yml runs from
+# the default branch when it finishes and does the checking. See cla.yml.
+name: CLA request
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "The CLA check runs in the CLA workflow."
