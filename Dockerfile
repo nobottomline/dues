@@ -3,7 +3,7 @@
 # npm ci, Vite, Brotli compression, and esbuild): the web and JS bundles are
 # platform-independent, and better-sqlite3 ships N-API prebuilds for every
 # target platform inside its package.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS build
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 # No package needs its install script: better-sqlite3 ships prebuilds and
@@ -31,7 +31,9 @@ RUN --mount=type=cache,target=/src/.cache/pdf-fonts \
     npm run build:server && \
     find dist -name '*.map' -delete
 
-FROM node:24-bookworm-slim AS runtime
+# The newest Node LTS line (even majors only), the one production and the
+# browser tests in CI run; package.json still allows Node 24 for bare installs.
+FROM node:26-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     DUES_HOST=0.0.0.0 \
     DUES_PORT=8790 \
