@@ -211,6 +211,13 @@
       "when": 1797462898264,
       "tag": "0029_screen_open_perf",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1797624947033,
+      "tag": "0030_top_up_credit",
+      "breakpoints": true
     }
   ]
 }

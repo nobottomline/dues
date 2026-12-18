@@ -4,6 +4,7 @@ import type { Context, Hono } from "hono"
 import { z } from "zod"
 import {
   IDEMPOTENCY_RULES,
+  TOP_UP_RULE,
   OPERATIONS,
   pathParams,
   type Operation,
@@ -29,6 +30,7 @@ Reading
 
 Writing
 - To add a subscription payment use record_payment; it creates the service, account and plan when they are new.
+- ${TOP_UP_RULE}
 - Prefer setting a wrong payment's status to "void" over asking for deletion; deletions and bulk changes are done by people in the app.
 - Writes take idempotency_key. ${IDEMPOTENCY_RULES.join(" ")}
 

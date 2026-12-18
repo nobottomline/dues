@@ -765,6 +765,8 @@ const messages: Messages = {
   "form.note": "Notiz",
   "form.notePlaceholder": "Alles, was du dir merken willst",
   "form.more": "Weitere Details",
+  "form.credited": "Gutgeschrieben",
+  "form.notCredited": "{amount} nicht gutgeschrieben",
   "form.faceValue": "Nennwert",
   "form.faceValueHint":
     "Der Preis in einer anderen Währung, wenn eine Karte oder ein Wiederverkäufer in dieser abgebucht hat",

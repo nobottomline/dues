@@ -17,6 +17,7 @@ import { webUrl, webUrlProblem } from "./web-url"
  *              subscription – pays for a period of access (renews);
  *              one_time     – a fee or lifetime purchase (no renewal);
  *              top_up       – prepaid credits/balance (OpenRouter +$10, API);
+ *                             its credit can be less than the charge;
  *              refund       – money returned, reduces spend.
  *             One row per money movement you made (or a vendor
  *            document you want to keep, such as a void invoice). Everything
@@ -208,6 +209,19 @@ const paymentFields = schema(() =>
       .nullable()
       .optional(),
     faceCurrency: currencyCode.nullable().optional(),
+    /**
+     * A top-up only: what the service added to its balance, when that is
+     * not what was paid for it (a fee kept out of the credit). Empty means
+     * the whole charge became credit.
+     */
+    creditAmountMinor: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_MINOR)
+      .nullable()
+      .optional(),
+    creditCurrency: currencyCode.nullable().optional(),
     refundOfId: z.string().min(1).nullable().optional(),
     duplicateOfId: z.string().min(1).nullable().optional(),
     methodId: z.string().min(1).nullable().optional(),
@@ -230,11 +244,30 @@ type FaceLike = {
   faceAmountMinor?: number | null
   faceCurrency?: string | null
 }
+type CreditLike = {
+  kind?: string
+  creditAmountMinor?: number | null
+  creditCurrency?: string | null
+}
 
 const periodOrdered = (p: PeriodLike) =>
   !p.periodStart || !p.periodEnd || p.periodStart <= p.periodEnd
 const faceComplete = (p: FaceLike) =>
   (p.faceAmountMinor == null) === (p.faceCurrency == null)
+const creditComplete = (p: CreditLike) =>
+  (p.creditAmountMinor == null) === (p.creditCurrency == null)
+/** Only a top-up adds credit; a kind left out is checked on the merged row. */
+const creditOnTopUp = (p: CreditLike) =>
+  p.creditAmountMinor == null || p.kind === undefined || p.kind === "top_up"
+
+const CREDIT_COMPLETE = {
+  message: "The credited amount needs both an amount and a currency",
+  path: ["creditCurrency"],
+}
+const CREDIT_ON_TOP_UP = {
+  message: "Only a top-up adds credit to the balance",
+  path: ["creditAmountMinor"],
+}
 
 export const paymentInput = schema(() =>
   paymentFields
@@ -251,6 +284,8 @@ export const paymentInput = schema(() =>
       message: "Face value needs both an amount and a currency",
       path: ["faceCurrency"],
     })
+    .refine(creditComplete, CREDIT_COMPLETE)
+    .refine(creditOnTopUp, CREDIT_ON_TOP_UP)
 )
 
 /**
@@ -259,7 +294,12 @@ export const paymentInput = schema(() =>
  */
 export const paymentPatch = schema(() => paymentFields.partial())
 
-export const paymentRules = { periodOrdered, faceComplete }
+export const paymentRules = {
+  periodOrdered,
+  faceComplete,
+  creditComplete,
+  creditOnTopUp,
+}
 
 export const servicePatch = schema(() => serviceInput.partial())
 
@@ -333,6 +373,9 @@ export type Payment = {
   sourceUrl: string | null
   faceAmountMinor: number | null
   faceCurrency: CurrencyCode | null
+  /** A top-up's credit when it differs from the charge; null: all of it. */
+  creditAmountMinor: number | null
+  creditCurrency: CurrencyCode | null
   refundOfId: string | null
   duplicateOfId: string | null
   methodId: string | null
@@ -460,7 +503,9 @@ export const composePaymentInput = schema(() =>
       .refine(faceComplete, {
         message: "Face value needs both an amount and a currency",
         path: ["faceCurrency"],
-      }),
+      })
+      .refine(creditComplete, CREDIT_COMPLETE)
+      .refine(creditOnTopUp, CREDIT_ON_TOP_UP),
   })
 )
 

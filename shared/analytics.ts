@@ -984,41 +984,99 @@ export function fullyRefundedIds(rows: readonly Payment[]): Set<string> {
 }
 
 /**
- * Credit kept at the service: top-ups add their face value (what the
- * service credited) or else their amount; charges paid from the balance
- * take theirs; a refund returned to the balance adds back, and a refund of
- * a top-up to the card takes it out again. Per currency, since a balance
- * held in dollars cannot be told in roubles without a rate it never had.
+ * Credit kept at the service, per currency, since a balance held in dollars
+ * cannot be told in roubles without a rate it never had.
+ *
+ * A top-up adds what the service credited: its credit when the service kept
+ * part of the charge, else its face value when bought in another currency,
+ * else its amount. Charges paid from the balance take theirs; a refund
+ * returned to the balance adds back. A refund of a top-up to the card takes
+ * back the same share of that credit as the share of the charge it returns
+ * (all of it at most), so a refunded $12.92 that credited $10 removes $10.
  */
 function serviceBalance(
   rows: LedgerRow[]
 ): { currency: CurrencyCode; amountMinor: number }[] {
   const byId = new Map(rows.map((r) => [r.id, r]))
   const sums = new Map<CurrencyCode, number>()
-  const add = (r: LedgerRow, sign: 1 | -1) => {
-    const currency = r.faceCurrency ?? r.currency
-    const amount = r.faceAmountMinor ?? r.amountMinor
-    sums.set(currency, (sums.get(currency) ?? 0) + sign * amount)
-  }
+  const add = (currency: CurrencyCode, amount: number) =>
+    sums.set(currency, (sums.get(currency) ?? 0) + amount)
+  const money = (r: LedgerRow) => ({
+    currency: r.faceCurrency ?? r.currency,
+    amountMinor: r.faceAmountMinor ?? r.amountMinor,
+  })
+  // Refunds of one top-up add up before its credit is taken back, so
+  // parts that make the whole return all of it, never more.
+  const returned = new Map<string, number>()
   let used = false
   for (const r of rows) {
     if (r.kind === "top_up") {
       used = true
-      add(r, 1)
+      const credit = topUpCredit(r)
+      add(credit.currency, credit.amountMinor)
     } else if (r.fromBalance) {
       used = true
-      add(r, r.kind === "refund" ? 1 : -1)
-    } else if (
-      r.kind === "refund" &&
-      r.refundOfId &&
-      byId.get(r.refundOfId)?.kind === "top_up"
-    )
-      add(r, -1)
+      const m = money(r)
+      add(m.currency, r.kind === "refund" ? m.amountMinor : -m.amountMinor)
+    } else if (r.kind === "refund" && r.refundOfId) {
+      const topUp = byId.get(r.refundOfId)
+      if (topUp?.kind !== "top_up") continue
+      const share = refundShare(r, topUp)
+      if (share === null) {
+        // Nothing to compare it with: it takes back what it says it returns.
+        const m = money(r)
+        add(m.currency, -m.amountMinor)
+      } else returned.set(topUp.id, (returned.get(topUp.id) ?? 0) + share)
+    }
+  }
+  for (const [id, share] of returned) {
+    const credit = topUpCredit(byId.get(id)!)
+    add(credit.currency, -Math.round(credit.amountMinor * Math.min(share, 1)))
   }
   if (!used) return []
   return [...sums]
     .map(([currency, amountMinor]) => ({ currency, amountMinor }))
     .sort((a, b) => (a.currency < b.currency ? -1 : 1))
+}
+
+/** What a top-up added to the service's balance. */
+export function topUpCredit(
+  r: Pick<
+    Payment,
+    | "amountMinor"
+    | "currency"
+    | "faceAmountMinor"
+    | "faceCurrency"
+    | "creditAmountMinor"
+    | "creditCurrency"
+  >
+): { currency: CurrencyCode; amountMinor: number } {
+  if (r.creditAmountMinor != null && r.creditCurrency)
+    return { currency: r.creditCurrency, amountMinor: r.creditAmountMinor }
+  if (r.faceAmountMinor != null && r.faceCurrency)
+    return { currency: r.faceCurrency, amountMinor: r.faceAmountMinor }
+  return { currency: r.currency, amountMinor: r.amountMinor }
+}
+
+/**
+ * The share of a top-up's charge a refund returns, compared in a currency
+ * both carry: the price's first, since a card in another currency returns
+ * it at that day's rate; else the card's. Null when they share none.
+ */
+function refundShare(refund: LedgerRow, topUp: LedgerRow): number | null {
+  const sides = (r: LedgerRow) =>
+    [
+      ...(r.faceCurrency && r.faceAmountMinor != null
+        ? [[r.faceCurrency, r.faceAmountMinor]]
+        : []),
+      [r.currency, r.amountMinor],
+    ] as [CurrencyCode, number][]
+  for (const [currency, paid] of sides(topUp)) {
+    if (paid <= 0) continue
+    const back = sides(refund).find(([c]) => c === currency)
+    if (back) return back[1] / paid
+  }
+  return null
 }
 
 /** Peak number of seats paid for at the same time within a group of payments. */

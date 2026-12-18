@@ -792,10 +792,18 @@ export class Store {
       offBudget?: boolean
       kind?: string
       fromBalance?: boolean
+      creditAmountMinor?: number | null
+      creditCurrency?: string | null
     },
     checkCard = true
   ) {
     const account = this.requireAccount(p.accountId)
+    if (!paymentRules.creditComplete(p))
+      throw new ConflictError(
+        "The credited amount needs both an amount and a currency"
+      )
+    if (!paymentRules.creditOnTopUp(p))
+      throw new ConflictError("Only a top-up adds credit to the balance")
     // Paid from credit at the service: no money left a card or the owner's
     // budgets, and nobody pays it back; the top-up carried all of that.
     if (p.fromBalance) {
@@ -1193,6 +1201,45 @@ export class Store {
             kycVerified: false,
             banned: false,
           }).id
+      }
+      // An account opened by a top-up does not renew; its first subscription
+      // that takes effect (often bought from that balance) makes it one that
+      // does, at the interval its period implies. One the owner switched off
+      // holds other records or none, and stays off.
+      if (
+        !input.id &&
+        input.payment.kind === "subscription" &&
+        input.payment.status === "paid" &&
+        !input.payment.duplicateOfId
+      ) {
+        const account = this.requireAccount(accountId)
+        const kinds =
+          account.renewal === "off"
+            ? this.db
+                .selectDistinct({ kind: payments.kind })
+                .from(payments)
+                .where(eq(payments.accountId, accountId))
+                .all()
+                .map((k) => k.kind)
+            : []
+        if (
+          kinds.includes("top_up") &&
+          kinds.every((k) => k === "top_up" || k === "refund")
+        ) {
+          const implied =
+            input.payment.periodStart && input.payment.periodEnd
+              ? intervalFromPeriod(
+                  input.payment.periodStart,
+                  input.payment.periodEnd
+                )
+              : null
+          this.updateAccount(accountId, {
+            renewal: "manual",
+            ...(implied
+              ? { intervalUnit: implied.unit, intervalCount: implied.count }
+              : {}),
+          })
+        }
       }
 
       let planId: string | null = null

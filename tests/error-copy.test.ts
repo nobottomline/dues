@@ -37,6 +37,8 @@ const UNWORDED = new Set([
   "The plan belongs to a different service",
   "The plan belongs to a different service than the account",
   "Face value needs both an amount and a currency",
+  "The credited amount needs both an amount and a currency",
+  "Only a top-up adds credit to the balance",
   "Unknown catalog template",
   "Setup is not complete",
   "Built-in themes cannot be replaced",

@@ -67,13 +67,30 @@ Payment ──? Payment          (refundOf, duplicateOf)
   prorated refund in the same transaction (`composePayment`).
 - `faceAmountMinor` + `faceCurrency`: the vendor's price when you paid a
   reseller in another currency.
+- `creditAmountMinor` + `creditCurrency`: a top-up only, what the service
+  added to its balance when it kept part of the charge (a fee, a spread the
+  receipt does not itemize). The charge stays one record with one amount,
+  so the bank's one line still matches it and spend counts the whole charge;
+  the difference is never stored as a payment of its own. Empty means the
+  top-up credited its face value, else its amount. It is not a face value
+  on purpose: the face value is the price a statement line is matched by,
+  and a card in a third currency needs all three figures.
 - `duplicateOfId`: this record documents a charge already counted elsewhere.
 - `fromBalance`: paid from credit kept at the service (an earlier `top_up`)
   rather than by card. It takes effect (buys its period, sets the plan and
   monthly cost) but is not spending of its own, has no card, payer or budget,
   and never links to a bank statement line; the top-up carries all of those.
   An account's remaining credit is derived per currency from its top-ups
-  (at face value when bought in another currency) less balance-paid charges.
+  (their credit, else their face value, else their amount) less
+  balance-paid charges. A refund of a top-up to the card takes back the
+  share of that credit matching the share of the charge it returns (by
+  the price when both carry one, since a card in another currency returns
+  it at a new rate). Refunds of one top-up add up first, so parts that
+  make the whole take back all of its credit and never more. An account
+  opened by a top-up does not renew until its first paid subscription is
+  recorded through the compose write, which turns renewal on at the
+  interval the subscription's period implies; an account holding anything
+  but top-ups and their refunds keeps the renewal it has.
 - `source` + `externalId`: unique together, so re-importing a file is
   idempotent.
 
