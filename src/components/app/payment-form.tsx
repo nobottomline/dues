@@ -239,6 +239,16 @@ function PaymentForm({
       : ""
   )
   const [faceCurrency, setFaceCurrency] = useState(base.faceCurrency ?? "USD")
+  // A top-up's credit when the service kept part of the charge; empty means
+  // all of it. Its currency follows the price until chosen.
+  const [credit, setCredit] = useState(
+    !split && base.creditAmountMinor != null && base.creditCurrency
+      ? toDecimalString(base.creditAmountMinor, base.creditCurrency)
+      : ""
+  )
+  const [creditCurrencyChoice, setCreditCurrencyChoice] = useState<
+    string | null
+  >(!split ? (base.creditCurrency ?? null) : null)
   const [externalId, setExternalId] = useState(
     editing ? (base.externalId ?? "") : ""
   )
@@ -423,6 +433,15 @@ function PaymentForm({
           : { minor: last.amountMinor, currency: last.currency }
       setAmount(toDecimalString(price.minor, price.currency))
       setCurrency(price.currency)
+      // A service that keeps the same fee on every top-up credits the same.
+      if (
+        current.kind === "top_up" &&
+        last.creditAmountMinor != null &&
+        last.creditCurrency
+      ) {
+        setCredit(toDecimalString(last.creditAmountMinor, last.creditCurrency))
+        setCreditCurrencyChoice(last.creditCurrency)
+      }
     }
     if (!current.channel && last.channel) setChannel(last.channel)
   }
@@ -564,6 +583,33 @@ function PaymentForm({
   const amountMinor = priceMinor
   const faceMinor =
     !cardCurrency && faceAmount ? parseAmount(faceAmount, faceCurrency) : null
+  const creditCurrency = creditCurrencyChoice ?? currency
+  const creditMinor =
+    kind === "top_up" && credit.trim()
+      ? parseAmount(credit, creditCurrency)
+      : null
+  // What the service kept, told against the price in the same currency.
+  const notCreditedMinor =
+    creditMinor !== null &&
+    amountMinor !== null &&
+    creditCurrency === currency &&
+    amountMinor > creditMinor
+      ? amountMinor - creditMinor
+      : null
+  // Stored only when it differs from what the top-up credits anyway: its
+  // face value in another currency, else its price.
+  const creditByDefault =
+    !cardCurrency && faceMinor !== null
+      ? { minor: faceMinor, currency: faceCurrency }
+      : { minor: amountMinor, currency }
+  const storedCredit =
+    creditMinor !== null &&
+    !(
+      creditMinor === creditByDefault.minor &&
+      creditCurrency === creditByDefault.currency
+    )
+      ? { creditAmountMinor: creditMinor, creditCurrency }
+      : { creditAmountMinor: null, creditCurrency: null }
   // Companion prorated refund when changing plan mid-cycle.
   const refundCard =
     replacing && !refundFromBalance && replacing.methodId
@@ -613,6 +659,10 @@ function PaymentForm({
       !cardCurrency && faceAmount && faceMinor === null
         ? t("form.invalidAmount")
         : null,
+    credit:
+      kind === "top_up" && credit.trim() && creditMinor === null
+        ? t("form.invalidAmount")
+        : null,
     charged:
       cardCurrency && (chargedMinor === null || chargedMinor <= 0)
         ? t("form.chargedRequired")
@@ -652,6 +702,7 @@ function PaymentForm({
     !errors.account &&
     !errors.amount &&
     !errors.face &&
+    !errors.credit &&
     !errors.charged &&
     !errors.replaceOrder &&
     !errors.refundAmount &&
@@ -763,6 +814,7 @@ function PaymentForm({
             : faceMinor !== null
               ? faceCurrency
               : null,
+          ...storedCredit,
           refundOfId: kind === "refund" ? refundOfId : null,
           duplicateOfId: options.edit?.duplicateOfId ?? null,
           fromBalance,
@@ -1089,6 +1141,63 @@ function PaymentForm({
                 checked={fromBalance}
                 onCheckedChange={setFromBalanceChoice}
               />
+            </div>
+          )}
+
+          {kind === "top_up" && (
+            <div className="grid grid-cols-[1fr_auto] gap-3">
+              <Field data-invalid={touched && !!errors.credit}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <FieldLabel htmlFor="pf-credit">
+                    {t("form.credited")}
+                  </FieldLabel>
+                  {notCreditedMinor !== null && (
+                    <span className="truncate font-figure text-xs text-muted-foreground">
+                      {t("form.notCredited", {
+                        amount: f.money(notCreditedMinor, currency),
+                      })}
+                    </span>
+                  )}
+                </div>
+                <Input
+                  id="pf-credit"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder={
+                    amountMinor !== null && creditCurrency === currency
+                      ? toDecimalString(amountMinor, currency)
+                      : "0"
+                  }
+                  value={credit}
+                  onChange={(e) => setCredit(e.target.value)}
+                  aria-invalid={touched && !!errors.credit}
+                  className="h-10 tabular"
+                />
+                {touched && errors.credit && (
+                  <FieldError>{errors.credit}</FieldError>
+                )}
+              </Field>
+              <Field className="w-28">
+                <FieldLabel>{t("form.currency")}</FieldLabel>
+                <Select
+                  value={creditCurrency}
+                  onValueChange={(v) => setCreditCurrencyChoice(v as string)}
+                >
+                  <SelectTrigger className="h-10! w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(currencies.includes(creditCurrency)
+                      ? currencies
+                      : [...currencies, creditCurrency]
+                    ).map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
             </div>
           )}
 
@@ -1484,7 +1593,9 @@ function PaymentForm({
                   />
                 </Field>
               </div>
-              {!cardCurrency && (
+              {/* A top-up says what it credited above; an older one
+                  that kept it as a face value still shows it. */}
+              {!cardCurrency && (kind !== "top_up" || faceAmount) && (
                 <Field data-invalid={!!errors.face}>
                   <FieldLabel htmlFor="pf-face">
                     {t("form.faceValue")}

@@ -772,6 +772,8 @@ const messages: Messages = {
   "form.note": "Nota",
   "form.notePlaceholder": "Algo que quieras recordar",
   "form.more": "Más detalles",
+  "form.credited": "Abonado al saldo",
+  "form.notCredited": "{amount} sin abonar",
   "form.faceValue": "Valor nominal",
   "form.faceValueHint":
     "El precio en otra moneda, si una tarjeta o un revendedor te cobró en esta",

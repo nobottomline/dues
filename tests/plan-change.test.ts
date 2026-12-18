@@ -464,6 +464,8 @@ describe("zero-length periods and full refunds in analytics", () => {
     sourceUrl: null,
     faceAmountMinor: null,
     faceCurrency: null,
+    creditAmountMinor: null,
+    creditCurrency: null,
     refundOfId: null,
     duplicateOfId: null,
     methodId: null,

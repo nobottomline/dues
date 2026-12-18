@@ -165,6 +165,8 @@ const paid = (
     sourceUrl: null,
     faceAmountMinor: null,
     faceCurrency: null,
+    creditAmountMinor: null,
+    creditCurrency: null,
     refundOfId: null,
     duplicateOfId: null,
     methodId: null,

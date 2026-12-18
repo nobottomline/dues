@@ -314,6 +314,8 @@ export function pageContext(
     currencyDecimals[r.currency] ??= minorDigits(r.currency)
     if (r.faceCurrency)
       currencyDecimals[r.faceCurrency] ??= minorDigits(r.faceCurrency)
+    if (r.creditCurrency)
+      currencyDecimals[r.creditCurrency] ??= minorDigits(r.creditCurrency)
     const account = lookup.accounts.get(r.accountId)
     if (account && !(account.id in accounts))
       accounts[account.id] = {

@@ -792,10 +792,18 @@ export class Store {
       offBudget?: boolean
       kind?: string
       fromBalance?: boolean
+      creditAmountMinor?: number | null
+      creditCurrency?: string | null
     },
     checkCard = true
   ) {
     const account = this.requireAccount(p.accountId)
+    if (!paymentRules.creditComplete(p))
+      throw new ConflictError(
+        "The credited amount needs both an amount and a currency"
+      )
+    if (p.creditAmountMinor != null && p.kind !== "top_up")
+      throw new ConflictError("Only a top-up adds credit to the balance")
     // Paid from credit at the service: no money left a card or the owner's
     // budgets, and nobody pays it back; the top-up carried all of that.
     if (p.fromBalance) {
@@ -1193,6 +1201,25 @@ export class Store {
             kycVerified: false,
             banned: false,
           }).id
+      }
+      // An account opened by a top-up does not renew; its first subscription
+      // (often bought from that balance) makes it one that does.
+      if (!input.id && input.payment.kind === "subscription") {
+        const account = this.requireAccount(accountId)
+        if (
+          account.renewal === "off" &&
+          !this.db
+            .select({ id: payments.id })
+            .from(payments)
+            .where(
+              and(
+                eq(payments.accountId, accountId),
+                eq(payments.kind, "subscription")
+              )
+            )
+            .get()
+        )
+          this.updateAccount(accountId, { renewal: "manual" })
       }
 
       let planId: string | null = null

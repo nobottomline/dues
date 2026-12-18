@@ -477,6 +477,14 @@ export const ledgerDocument = z.object({
           .nullable()
           .optional(),
         faceCurrency: backupCurrencyCode.nullable().optional(),
+        creditAmountMinor: z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_MINOR)
+          .nullable()
+          .optional(),
+        creditCurrency: backupCurrencyCode.nullable().optional(),
         refundOfId: id.nullable().optional(),
         methodId: id.nullable().optional(),
         reimburseById: id.nullable().optional(),
@@ -1404,6 +1412,7 @@ export function importLedger(
   for (const p of create.payments) {
     checkAmount(`Payment ${p.id}`, p.amountMinor)
     checkAmount(`Payment ${p.id}`, p.faceAmountMinor)
+    checkAmount(`Payment ${p.id}`, p.creditAmountMinor)
     if (!known.accounts.has(p.accountId))
       report.errors.push(`Payment ${p.id}: unknown account ${p.accountId}`)
     if (p.planId && !known.plans.has(p.planId))
@@ -1471,6 +1480,12 @@ export function importLedger(
       report.errors.push(
         `Payment ${p.id}: face value needs both amount and currency`
       )
+    if ((p.creditAmountMinor == null) !== (p.creditCurrency == null))
+      report.errors.push(
+        `Payment ${p.id}: the credited amount needs both amount and currency`
+      )
+    if (p.creditAmountMinor != null && p.kind !== "top_up")
+      report.errors.push(`Payment ${p.id}: only a top-up adds credit`)
   }
 
   const icons = doc.serviceIcons.flatMap((icon) => {

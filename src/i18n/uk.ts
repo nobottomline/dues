@@ -767,6 +767,8 @@ const messages: Messages = {
   "form.note": "Примітка",
   "form.notePlaceholder": "Усе, що варто пам’ятати",
   "form.more": "Докладніше",
+  "form.credited": "Зараховано на баланс",
+  "form.notCredited": "Не зараховано: {amount}",
   "form.faceValue": "Ціна постачальника",
   "form.faceValueHint":
     "Ціна в іншій валюті, якщо картка чи посередник списали в цій",

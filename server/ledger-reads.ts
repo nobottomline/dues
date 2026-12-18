@@ -860,6 +860,8 @@ function computeAccountHints(rows: LedgerRow[]): AccountHints {
         currency: r.currency,
         faceAmountMinor: r.faceAmountMinor,
         faceCurrency: r.faceCurrency,
+        creditAmountMinor: r.creditAmountMinor,
+        creditCurrency: r.creditCurrency,
         channel: r.channel,
         fromBalance: r.fromBalance,
       }

@@ -311,6 +311,12 @@ export const payments = sqliteTable(
     sourceUrl: text("source_url"),
     faceAmountMinor: integer("face_amount_minor"),
     faceCurrency: text("face_currency"),
+    /**
+     * A top-up's credit at the service when it is not the whole charge (a
+     * fee the service kept); null when all of it became credit.
+     */
+    creditAmountMinor: integer("credit_amount_minor"),
+    creditCurrency: text("credit_currency"),
     methodId: text("method_id").references(() => paymentMethods.id, {
       onDelete: "set null",
     }),

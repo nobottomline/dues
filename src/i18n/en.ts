@@ -767,6 +767,8 @@ export const en = {
   "form.note": "Note",
   "form.notePlaceholder": "Anything worth remembering",
   "form.more": "More details",
+  "form.credited": "Credited to balance",
+  "form.notCredited": "{amount} not credited",
   "form.faceValue": "Face value",
   "form.faceValueHint":
     "The price in another currency, when a card or a reseller charged you in this one",

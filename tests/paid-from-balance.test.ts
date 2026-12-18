@@ -431,6 +431,8 @@ describe("the balance itself", () => {
     sourceUrl: null,
     faceAmountMinor: null,
     faceCurrency: null,
+    creditAmountMinor: null,
+    creditCurrency: null,
     refundOfId: null,
     duplicateOfId: null,
     methodId: null,
@@ -506,7 +508,236 @@ describe("the balance itself", () => {
     expect(s.totalReportingMinor).toBe(600)
   })
 
+  it("holds what a top-up credited when the service kept part of it", () => {
+    const topUp = pay({
+      kind: "top_up",
+      amountMinor: 1292,
+      creditAmountMinor: 1000,
+      creditCurrency: "USD",
+    })
+    const s = summarize([
+      topUp,
+      pay({ amountMinor: 400, fromBalance: true }),
+      // Half the charge back to the card takes half the credit.
+      pay({ kind: "refund", amountMinor: 646, refundOfId: topUp.id }),
+    ])
+    expect(s.balance).toEqual([{ currency: "USD", amountMinor: 100 }])
+    expect(s.totalReportingMinor).toBe(646)
+  })
+
+  it("takes a rouble refund of a dollar top-up back in dollars", () => {
+    const topUp = pay({
+      kind: "top_up",
+      amountMinor: 17_140,
+      currency: "RUB",
+      faceAmountMinor: 200,
+      faceCurrency: "USD",
+    })
+    const s = summarize([
+      topUp,
+      pay({
+        kind: "refund",
+        amountMinor: 17_140,
+        currency: "RUB",
+        refundOfId: topUp.id,
+      }),
+    ])
+    expect(s.balance).toEqual([{ currency: "USD", amountMinor: 0 }])
+  })
+
   it("is empty for an account that never used one", () => {
     expect(summarize([pay({ amountMinor: 500 })]).balance).toEqual([])
+  })
+})
+
+// A top-up whose charge was more than the service credited: one card charge,
+// one record, the fee never reaching the balance. Invented amounts.
+describe("a top-up that credits less than it charged", () => {
+  let service = ""
+  let login = ""
+  let card = ""
+  let topUpId = ""
+  const nextMonth = (() => {
+    const d = new Date(`${today}T00:00:00Z`)
+    const day = d.getUTCDate()
+    d.setUTCDate(1)
+    d.setUTCMonth(d.getUTCMonth() + 1)
+    const last = new Date(
+      Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)
+    ).getUTCDate()
+    d.setUTCDate(Math.min(day, last))
+    return d.toISOString().slice(0, 10)
+  })()
+  const account = async () =>
+    (
+      (await call("/api/v1/ledger/summary")).json as { summaries: Summary[] }
+    ).summaries.find((x) => x.accountId === login)!
+
+  it("counts the charge, credits only the credit, and renews from it", async () => {
+    card = (
+      await call("/api/v1/methods", {
+        body: {
+          label: "Fee card",
+          kind: "card",
+          last4: "4100",
+          currency: "USD",
+        },
+      })
+    ).json.id
+    // The first record of a new service is the top-up, as an agent sends it.
+    const topUp = await call("/api/v1/payments/compose", {
+      body: {
+        service: { name: "Code Plan" },
+        payment: {
+          kind: "top_up",
+          paidOn: today,
+          amountMinor: 1292,
+          currency: "USD",
+          creditAmountMinor: 1000,
+          creditCurrency: "USD",
+          methodId: card,
+        },
+      },
+    })
+    expect(topUp.status).toBe(201)
+    topUpId = topUp.json.id
+    login = topUp.json.accountId
+    service = sqlite
+      .prepare("select service_id from accounts where id = ?")
+      .pluck()
+      .get(login) as string
+    expect(topUp.json.creditAmountMinor).toBe(1000)
+    const sub = await call("/api/v1/payments/compose", {
+      body: {
+        service: { id: service },
+        account: { id: login },
+        payment: {
+          kind: "subscription",
+          paidOn: today,
+          amountMinor: 1000,
+          currency: "USD",
+          fromBalance: true,
+        },
+      },
+    })
+    expect(sub.status).toBe(201)
+    const s = await account()
+    expect(s.totalReportingMinor).toBe(1292)
+    expect(s.balance).toEqual([{ currency: "USD", amountMinor: 0 }])
+    expect(s.monthlyReportingMinor).toBe(1000)
+    // Opened by a top-up, the account renews once a subscription is bought.
+    expect(s.nextDueOn).toBe(nextMonth)
+  })
+
+  it("links the bank's one line to the one record, and only once", async () => {
+    const bank = (
+      await call("/api/v1/spending/accounts", {
+        body: {
+          name: "Fee account",
+          kind: "current",
+          currency: "USD",
+          identifiers: ["*4100"],
+        },
+      })
+    ).json.id
+    const ru = today.split("-").reverse().join(".")
+    const file = [
+      '"Имя счёта";"Номер карты";"Дата операции";"Сумма операции";"Валюта операции";"Сумма в валюте счёта";"Валюта счёта";"Статус";"Категория по-умолчанию";"Ваша категория";"MCC";"Описание";"Сообщение";"Округление";"Сумма операции с округлением";"Бонусы (включая кэшбэк)";"Учёт в аналитике"',
+      `"Black";"*4100";"${ru} 10:00:00";"-12,92";"USD";"-12,92";"USD";"Ок";"Цифровые товары";"";"5734";"CODE PLAN";"";"0,00";"-12,92";"0,00";"Да"`,
+    ].join("\r\n")
+    const data = Buffer.from(file).toString("base64")
+    const importOnce = async () => {
+      const key = (
+        await call("/api/v1/spending/import/preview", {
+          body: { fileName: "t.csv", data },
+        })
+      ).json.groups[0].key
+      return call("/api/v1/spending/import", {
+        body: { fileName: "t.csv", data, assign: { [key]: bank } },
+      })
+    }
+    expect((await importOnce()).status).toBe(201)
+    await importOnce()
+    const linked = sqlite
+      .prepare(
+        "select s.payment_id from splits s join entries e on e.id = s.entry_id where e.account_id = ?"
+      )
+      .pluck()
+      .all(bank)
+    expect(linked).toEqual([topUpId])
+    const cards = (await call("/api/v1/money/cards")).json as {
+      cards: { methodId: string | null; spent: unknown[] }[]
+    }
+    expect(cards.cards.find((c) => c.methodId === card)!.spent).toEqual([
+      { currency: "USD", monthMinor: 1292, allMinor: 1292, count: 1 },
+    ])
+  })
+
+  it("takes the credit, not the charge, back when the top-up is refunded", async () => {
+    const refund = await call("/api/v1/payments", {
+      body: {
+        accountId: login,
+        kind: "refund",
+        paidOn: today,
+        amountMinor: 1292,
+        currency: "USD",
+        methodId: card,
+        refundOfId: topUpId,
+      },
+    })
+    expect(refund.status).toBe(201)
+    const s = await account()
+    // The renewal already spent the $10 credit: the refund takes it again.
+    expect(s.balance).toEqual([{ currency: "USD", amountMinor: -1000 }])
+    expect(s.totalReportingMinor).toBe(0)
+    await call("/api/v1/payments/bulk-delete", {
+      body: { ids: [refund.json.id] },
+    })
+  })
+
+  it("keeps the credit through a backup and refuses it elsewhere", async () => {
+    const doc = (await call("/api/v1/export")).json as {
+      payments: (Payment & Record<string, unknown>)[]
+    }
+    const exported = doc.payments.find((p) => p.id === topUpId)!
+    expect(exported).toMatchObject({
+      amountMinor: 1292,
+      creditAmountMinor: 1000,
+      creditCurrency: "USD",
+    })
+    doc.payments.push(
+      { ...exported, id: "credit-new", externalId: null },
+      { ...exported, id: "credit-sub", kind: "subscription", externalId: null }
+    )
+    const report = (
+      await call("/api/v1/import", { body: { document: doc, dryRun: true } })
+    ).json as { errors: string[] }
+    expect(report.errors).toEqual([
+      "Payment credit-sub: only a top-up adds credit",
+    ])
+  })
+
+  it("keeps the credit to top-ups and whole", async () => {
+    const base = {
+      accountId: login,
+      paidOn: today,
+      amountMinor: 500,
+      currency: "USD",
+      methodId: card,
+    }
+    const onSubscription = await call("/api/v1/payments", {
+      body: { ...base, creditAmountMinor: 400, creditCurrency: "USD" },
+    })
+    expect(onSubscription.status).toBe(400)
+    const half = await call("/api/v1/payments", {
+      body: { ...base, kind: "top_up", creditAmountMinor: 400 },
+    })
+    expect(half.status).toBe(400)
+    // A top-up turned into another kind cannot keep its credit.
+    const changed = await call(`/api/v1/payments/${topUpId}`, {
+      method: "PATCH",
+      body: { kind: "one_time" },
+    })
+    expect(changed.status).toBe(409)
   })
 })

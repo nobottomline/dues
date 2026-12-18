@@ -78,6 +78,9 @@ export type AccountHints = {
         /** The merchant's price when the card was charged in another currency. */
         faceAmountMinor?: number | null
         faceCurrency?: string | null
+        /** A top-up's credit when the service kept part of the charge. */
+        creditAmountMinor?: number | null
+        creditCurrency?: string | null
         channel: string | null
         /** Paid from the service's balance, not by card. */
         fromBalance?: boolean
