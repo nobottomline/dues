@@ -142,32 +142,42 @@ test("keeps the card with its section when the person stops the step's scroll", 
   // page, so the person takes over on the frame the step's scroll is first
   // seen moving: a few round trips to the browser later, a busy runner has
   // let that scroll run to its end, and there is nothing left to stop.
-  const { from, to } = await page.evaluate(
+  //
+  // This covers how the step reacts to the person's wheel, not how a real
+  // wheel reaches the page: the event is dispatched on the window, where
+  // the step listens, because a synthetic wheel over the walk's glass does
+  // not reach the page in headless Chromium.
+  const { start, from, to } = await page.evaluate(
     (home) =>
-      new Promise<{ from: number; to: number }>((done, fail) => {
-        setTimeout(
-          () => fail(new Error("the step never brought its section back")),
-          5000
-        )
-        const top = 400
-        window.scrollTo({ top, behavior: "instant" })
+      new Promise<{ start: number; from: number; to: number }>((done, fail) => {
+        window.scrollTo({ top: 400, behavior: "instant" })
+        const start = window.scrollY
+        let frame = 0
+        const timer = setTimeout(() => {
+          cancelAnimationFrame(frame)
+          fail(new Error("the step never brought its section back"))
+        }, 5000)
         const watch = () => {
           const from = window.scrollY
-          if (from >= top) return requestAnimationFrame(watch)
-          // A wheel is the person taking over, sent to the window, where
-          // the step listens: a synthetic one over the walk's glass does
-          // not reach the page in headless Chromium. Their own scroll
-          // stops the step's, in every browser.
+          if (from >= start) {
+            frame = requestAnimationFrame(watch)
+            return
+          }
+          clearTimeout(timer)
+          // Their own scroll stops the step's, in every browser.
           window.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }))
           window.scrollTo({
-            top: Math.round((top + home) / 2),
+            top: Math.round((start + home) / 2),
             behavior: "instant",
           })
-          done({ from, to: window.scrollY })
+          done({ start, from, to: window.scrollY })
         }
-        requestAnimationFrame(watch)
+        frame = requestAnimationFrame(watch)
       }),
     home
+  )
+  expect(start, "the page carried well away from the section").toBeGreaterThan(
+    home + 20
   )
   expect(from, "the step's scroll is still under way").toBeGreaterThan(home + 1)
   // The step leaves the page where the person put it, rather than taking
