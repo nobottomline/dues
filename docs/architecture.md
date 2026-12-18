@@ -458,8 +458,9 @@ later was not enough, as React may commit the two together. A
 shared scrim behind every modal was considered and dropped: a drawer's
 scrim follows its swipe, and a modal opened over another should still dim
 the one below. `tests/e2e/modal-handoff.e2e.ts` reads the dim and the
-leaving panel's content on every frame, for the desktop dialog and the
-phone's sheets, in Chromium and WebKit. The product tour's offer is part of
+leaving panel's content every sixtieth of a second of the animations' own
+time, for the desktop dialog and the phone's sheets, in Chromium and
+WebKit. The product tour's offer is part of
 the page, so it sits under every scrim and dims with the page; it used to
 float over them, bright beside a dialog and over the phone's search sheet.
 Toasts stay above: they answer what was just done in the dialog.
@@ -2064,8 +2065,10 @@ the tour's own test asks for it again.
 **End-to-end tests read motion on its own clock, not on painted frames.**
 A test that something stays still while it animates holds the animation
 and steps it through evenly spaced points of its timeline
-(`tests/e2e/opening.ts`), with a frame between points so the effects,
-observers and timers the change starts still run. One that waits for a
+(`tests/e2e/opening.ts`), or moves every animation on by a sixtieth of a
+second of its own time each frame (`tests/e2e/modal-handoff.e2e.ts`), with
+a frame between points so the effects, observers and timers the change
+starts still run. One that waits for a
 scroll or an animation to reach a state watches for that state inside the
 page, on the frame it happens. Counting `requestAnimationFrame` frames, or
 acting a few round trips to the browser after a condition held, left the
