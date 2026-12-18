@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { LANGUAGE_IDS } from "../../shared/locales"
+import { movedWhileOpening, openingSamples, recordOpening } from "./opening"
 import { signIn } from "./owner-session"
 
 // Form dialogs: centred, with one scroll area that holds the title, the
@@ -326,116 +327,35 @@ test("Tab brings every field into view", async ({ page }) => {
 })
 
 /**
- * Records, on every frame of the popup's own entrance, its layout height,
- * the footer's place inside it, the footer's position and how far the
- * body is scrolled. A popup that never animates in records nothing: it
- * showed up at once, which is a defect of its own.
- *
- * The footer's place is read from layout offsets, not from two bounding
- * rects. While the entrance runs on the compositor, WebKit works out a
- * rect from the live clock, to the millisecond, not from the frame's
- * time: a footer rect and a popup rect read a moment apart can straddle
- * a millisecond and differ by however far the sheet travels in it,
- * several pixels early on, though nothing inside it moved.
+ * Nothing inside the popup moved while it came in: its height, the
+ * footer's place and the body's scroll are what they are once it has
+ * opened, and the footer sits in the flow from the start (Safari used to
+ * pin it and drop it into place).
  */
-const recordOpening = (page: Page, popupSel: string) =>
-  page.addInitScript((sel) => {
-    const frames: [number, number, string, number][] = []
-    const w = window as unknown as {
-      openingFrames: typeof frames
-      openingEnded?: boolean
-    }
-    w.openingFrames = frames
-    const tick = () => {
-      const popup = document.querySelector<HTMLElement>(sel)
-      const footerEl = popup?.querySelector<HTMLElement>(
-        "[data-slot=dialog-body] [data-slot=dialog-footer]"
-      )
-      const scroller = popup?.querySelector<HTMLElement>(
-        "[data-slot=dialog-body]"
-      )
-      const entering = popup
-        ?.getAnimations()
-        .some((a) => a.playState === "running")
-      if (frames.length && !entering) {
-        w.openingEnded = true
-        return
-      }
-      if (popup && footerEl && scroller && entering) {
-        let offset = 0
-        for (
-          let el: HTMLElement | null = footerEl;
-          el && el !== popup;
-          el = el.offsetParent as HTMLElement | null
-        )
-          offset += el.offsetTop
-        frames.push([
-          popup.offsetHeight,
-          offset,
-          getComputedStyle(footerEl).position,
-          scroller.scrollTop,
-        ])
-      }
-      requestAnimationFrame(tick)
-    }
-    requestAnimationFrame(tick)
-  }, popupSel)
-
-/** The frames recorded, once the entrance has ended. */
-const openingFrames = async (page: Page) => {
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () => (window as unknown as { openingEnded?: boolean }).openingEnded
-        ),
-      { message: "the popup animates in, then stops" }
-    )
-    .toBe(true)
-  return page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          openingFrames: [number, number, string, number][]
-        }
-      ).openingFrames
-  )
-}
-
-/** Nothing inside the popup moved while it came in. */
-const stillWhileOpening = (frames: [number, number, string, number][]) => {
-  expect(frames.length, "frames of the entrance").toBeGreaterThan(5)
-  const [height, offset] = frames.at(-1)!
-  const moved = frames.filter(
-    ([h, o, position, scroll]) =>
-      Math.abs(h - height) > 1 ||
-      Math.abs(o - offset) > 1 ||
-      position !== "static" ||
-      scroll !== 0
-  )
+const stillWhileOpening = async (page: Page, popup: string) => {
+  const samples = await openingSamples(page)
   expect(
-    moved.map((f) => f.map((v) => (typeof v === "number" ? Math.round(v) : v))),
-    "frames where the height, the footer or the scroll moved"
+    movedWhileOpening(samples),
+    "points of the entrance where the height, the footer or the scroll moved"
   ).toEqual([])
+  const [footerAt, bodyAt] = samples.at(-1)!.parts
+  expect(
+    { position: footerAt?.position, scroll: bodyAt?.scrollTop },
+    popup
+  ).toEqual({
+    position: "static",
+    scroll: 0,
+  })
 }
 
 // Runs in the WebKit pass too (E2E_WEBKIT=1): Safari used to show a pinned
 // footer dropping into place as a dialog opened.
 test("nothing in a long dialog moves as it opens", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 560 })
-  await page.addInitScript(() => {
-    document.addEventListener("DOMContentLoaded", () => {
-      // A slow entrance, so many frames of it can be checked.
-      const style = document.createElement("style")
-      style.textContent =
-        "[data-slot=dialog-content]{animation-duration:900ms!important}"
-      document.head.append(style)
-    })
-  })
-  await recordOpening(page, "[data-slot=dialog-content]")
+  await recordOpening(page, "[data-slot=dialog-content]", [footer, body])
   await signIn(page, "/?add=payment")
   await expect(page.locator(footer)).toBeAttached()
-  stillWhileOpening(await openingFrames(page))
+  await stillWhileOpening(page, "[data-slot=dialog-content]")
 })
 
 test.describe("on a phone", () => {
@@ -466,19 +386,10 @@ test.describe("on a phone", () => {
 
   // Also in the WebKit pass.
   test("nothing in a phone sheet moves as it opens", async ({ page }) => {
-    await page.addInitScript(() => {
-      document.addEventListener("DOMContentLoaded", () => {
-        // A slow entrance, so many frames of it can be checked.
-        const style = document.createElement("style")
-        style.textContent =
-          "[data-slot=drawer-popup]{transition-duration:900ms!important}"
-        document.head.append(style)
-      })
-    })
-    await recordOpening(page, "[data-slot=drawer-popup]")
+    await recordOpening(page, "[data-slot=drawer-popup]", [footer, body])
     await signIn(page, "/?add=payment")
     await expect(page.locator(footer)).toBeAttached()
-    stillWhileOpening(await openingFrames(page))
+    await stillWhileOpening(page, "[data-slot=drawer-popup]")
   })
 })
 
