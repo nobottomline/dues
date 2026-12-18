@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import { Worker } from "node:worker_threads"
 import { logger } from "../logger"
 import { StatementBusyError, StatementError, TOO_MUCH_TO_READ } from "./errors"
+import { BUDGET_MB } from "./inflate-cap"
 
 /**
  * Reading a PDF is the PDF library's work, and a small file can make it
@@ -12,13 +13,15 @@ import { StatementBusyError, StatementError, TOO_MUCH_TO_READ } from "./errors"
  * of stalling or taking down the server:
  *
  * - what the library inflates natively (content streams, fonts, character
- *   maps) is counted chunk by chunk in the thread and stops at `MEMORY_MB`
- *   in total (./inflate-cap.ts), whatever the CPU's speed;
+ *   maps) is counted chunk by chunk in the thread and stops at `BUDGET_MB`
+ *   in total and half of it in one stream (./inflate-cap.ts), whatever the
+ *   CPU's speed;
  * - the heap limit bounds what the library keeps as JavaScript objects;
  * - everything else it decodes (in JavaScript, interruptible) lands in the
  *   heap or in buffers outside it, so the thread's heap and buffers
- *   together are read every `POLL_MS` from the moment the thread runs
- *   until it is gone, and the thread ends past `MEMORY_MB`;
+ *   together are read from the moment the thread runs until it is gone,
+ *   every `POLL_MS`, and the thread ends past `BUDGET_MB`. These readings
+ *   are required, not a spare: much of a PDF never reaches the inflater;
  * - a deadline bounds the time.
  *
  * One file at a time, each in a fresh thread that is gone before the next
@@ -41,7 +44,6 @@ export type PdfReaderOptions = {
 }
 
 const HEAP_MB = 256
-const MEMORY_MB = 192
 const DEADLINE_MS = 45_000
 /** Files waiting behind the one being read before the server says busy. */
 const MAX_WAITING = 4
@@ -84,7 +86,7 @@ type Read = (bytes: Uint8Array, maxPages?: number) => Promise<string[]>
 
 /** A reader of statement PDFs in worker threads, one file at a time. */
 export function pdfReader(options: PdfReaderOptions): Read {
-  const memory = (options.memoryMb ?? MEMORY_MB) * 1024 * 1024
+  const memory = (options.memoryMb ?? BUDGET_MB) * 1024 * 1024
   const deadlineMs = options.deadlineMs ?? DEADLINE_MS
   const maxWaiting = options.maxWaiting ?? MAX_WAITING
   const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS
@@ -143,12 +145,13 @@ export function pdfReader(options: PdfReaderOptions): Read {
         deadlineMs
       )
       deadline.unref()
-      // The next reading is asked for once the last one has answered, so a
-      // thread too busy to answer at once never has several pending. It
-      // starts once the thread runs: before that there is nothing to read,
-      // and a reading the thread could not give (it is starting or
-      // stopping) is simply asked for again, never the end of the watch.
-      const measure = () => {
+      // The first reading is asked for as soon as the thread runs (before
+      // that there is nothing to read), each next one `POLL_MS` after the
+      // last one answered, so a thread too busy to answer at once never has
+      // several pending. A reading the thread could not give (it is
+      // starting or stopping) is simply asked for again, never the end of
+      // the watch.
+      const measure = (wait = POLL_MS) => {
         poll = setTimeout(() => {
           worker.getHeapStatistics().then(
             (heap) => {
@@ -160,11 +163,11 @@ export function pdfReader(options: PdfReaderOptions): Read {
               if (!done) measure()
             }
           )
-        }, POLL_MS)
+        }, wait)
         poll.unref()
       }
       worker.once("online", () => {
-        if (!done) measure()
+        if (!done) measure(0)
       })
       worker.once(
         "message",
@@ -186,7 +189,9 @@ export function pdfReader(options: PdfReaderOptions): Read {
                 )
           )
       )
-      worker.once("error", (error: Error & { code?: string }) =>
+      // Every error is heard, not only the first: one left unheard would end
+      // the server. `finish` settles once.
+      worker.on("error", (error: Error & { code?: string }) =>
         finish(() =>
           reject(
             error.code === "ERR_WORKER_OUT_OF_MEMORY"

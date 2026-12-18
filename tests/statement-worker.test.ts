@@ -2,10 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { deflateSync } from "node:zlib"
+import { deflateSync, inflateSync } from "node:zlib"
 import { build } from "esbuild"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { StatementBusyError, StatementError } from "../server/importers"
+import { capInflation } from "../server/importers/inflate-cap"
 import { pdfReader, StatementReaderFault } from "../server/importers/pdf"
 
 // The statement worker as a release runs it: built from
@@ -79,12 +80,22 @@ function pdf(
     width = 300,
     parms = "",
     fontFile,
-  }: { width?: number; parms?: string; fontFile?: PdfObject } = {}
+    header,
+  }: {
+    width?: number
+    parms?: string
+    fontFile?: PdfObject
+    /** The two zlib header bytes, in place of the usual ones. */
+    header?: [number, number]
+  } = {}
 ): Uint8Array {
   const streams = (Array.isArray(content) ? content : [content]).map(
     (c): PdfObject => ({
       dict: `/Filter /FlateDecode${parms && ` /DecodeParms ${parms}`}`,
-      data: deflateSync(c, { level: 9 }),
+      data: ((data) =>
+        header ? Buffer.concat([Buffer.from(header), data.subarray(2)]) : data)(
+        deflateSync(c, { level: 9 })
+      ),
     })
   )
   const first = fontFile ? 7 : 5
@@ -161,6 +172,15 @@ const predicted = () => {
   })
 }
 
+/**
+ * The 600 MB again, with a zlib header that claims a 64 KB window (CINFO
+ * 8, past the format's 7). The native inflater refuses it at the first
+ * byte; the library, which does not check the window, inflates it in
+ * JavaScript instead.
+ */
+const wideWindow = (mb = 600) =>
+  pdf(Buffer.concat([text(["x"]), spaces(mb)]), { header: [0x88, 0x1c] })
+
 /** A thread that takes its file and never answers, for the guard alone. */
 const silent = () => {
   const file = join(dir, "silent.mjs")
@@ -215,6 +235,58 @@ describe("statement text", () => {
   })
 })
 
+describe("inflation cap", () => {
+  const native = globalThis.DecompressionStream
+  afterEach(() => {
+    globalThis.DecompressionStream = native
+  })
+
+  /** Inflates `size` bytes through the global; resolves with what came out. */
+  const inflate = async (size: number) => {
+    const stream = new DecompressionStream("deflate")
+    const writer = stream.writable.getWriter()
+    void writer
+      .write(deflateSync(Buffer.alloc(size)))
+      .then(() => writer.close())
+      .catch(() => undefined)
+    let out = 0
+    for await (const chunk of stream.readable) out += chunk.byteLength
+    return out
+  }
+  const pending = <T>(promise: Promise<T>) =>
+    Promise.race([promise, Promise.resolve("pending" as const)])
+
+  it("holds back one stream past half the budget", async () => {
+    const tripped = Promise.withResolvers<void>()
+    capInflation(1_000, tripped.resolve)
+    expect(await inflate(400)).toBe(400)
+    // 1 000 in all, within the budget, but 600 in one stream.
+    const held = inflate(600)
+    await tripped.promise
+    expect(await pending(held)).toBe("pending")
+  })
+
+  it("starts no inflater once the budget is spent", async () => {
+    let made = 0
+    globalThis.DecompressionStream = class extends native {
+      constructor(format: ConstructorParameters<typeof native>[0]) {
+        super(format)
+        made++
+      }
+    }
+    const tripped = Promise.withResolvers<void>()
+    capInflation(1_000, tripped.resolve)
+    const held = inflate(800)
+    await tripped.promise
+    expect(made).toBe(1)
+    const after = inflate(10)
+    await delay(50)
+    expect(made).toBe(1)
+    expect(await pending(held)).toBe("pending")
+    expect(await pending(after)).toBe("pending")
+  })
+})
+
 describe("statement worker", () => {
   it("reads a statement's lines in a thread of its own", async () => {
     const read = pdfReader({ worker })
@@ -254,6 +326,12 @@ describe("statement worker", () => {
       )
       expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
     }
+    // One stream may have half: the library copies its chunks into one
+    // buffer at the end, so it holds twice what the stream inflated.
+    const single = pdf(Buffer.concat([text(["x"]), spaces(120)]))
+    await expect(readings(blind, () => read(single))).rejects.toThrow(
+      new StatementError("The PDF has too much to read")
+    )
     // Under the budget, every stream is read.
     const few = pdf(
       ["a", "b"].map((l) => Buffer.concat([text([l]), spaces(1)]))
@@ -265,6 +343,30 @@ describe("statement worker", () => {
     const bytes = predicted()
     expect(bytes.length).toBeLessThan(1_500_000)
     const read = pdfReader({ worker })
+    const rss = process.memoryUsage().rss
+    await expect(read(bytes)).rejects.toThrow(
+      new StatementError("The PDF has too much to read")
+    )
+    expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
+  })
+
+  it("ends a file the native inflater refuses by its memory", async () => {
+    // Node's inflater (behind DecompressionStream) refuses the header...
+    const zlibStream = Buffer.concat([
+      Buffer.from([0x88, 0x1c]),
+      deflateSync(spaces(1)).subarray(2),
+    ])
+    expect(() => inflateSync(zlibStream)).toThrow(/window size/)
+    // ...so the library reads it in JavaScript, past the cap.
+    const read = pdfReader({ worker })
+    expect(
+      await readings(
+        () => Promise.resolve({}),
+        () => read(wideWindow(1))
+      )
+    ).toEqual(["x"])
+    const bytes = wideWindow()
+    expect(bytes.length).toBeLessThan(700_000)
     const rss = process.memoryUsage().rss
     await expect(read(bytes)).rejects.toThrow(
       new StatementError("The PDF has too much to read")
@@ -312,49 +414,27 @@ describe("statement worker", () => {
   })
 
   it("says the server is busy rather than keep a request waiting", async () => {
-    const read = pdfReader({ worker, maxWaiting: 1, maxWaitMs: 50 })
-    const slow = pdf(Buffer.concat([text(["slow"]), spaces(100)]))
-    const first = read(slow)
-    // One may wait; it gives up after 50 ms rather than outlive a proxy.
-    const second = read(slow)
-    // The queue is full: refused at once.
-    const third = read(slow)
-    await expect(third).rejects.toBeInstanceOf(StatementBusyError)
-    await expect(second).rejects.toBeInstanceOf(StatementBusyError)
-    await first.catch(() => undefined)
-  })
-
-  it("reads one file at a time, each thread gone before the next", async () => {
-    const read = pdfReader({ worker })
-    const { Worker } = await import("node:worker_threads")
-    const live = new Set<number>()
-    let most = 0
-    const start = Worker.prototype.postMessage
-    const watch = (w: InstanceType<typeof Worker>) => {
-      // A thread's id reads -1 once it has ended.
-      const id = w.threadId
-      live.add(id)
-      most = Math.max(most, live.size)
-      w.once("exit", () => live.delete(id))
-    }
-    Worker.prototype.postMessage = function (
-      this: InstanceType<typeof Worker>,
-      ...args
-    ) {
-      watch(this)
-      return start.apply(this, args as Parameters<typeof start>)
-    }
-    try {
-      const files = ["one", "two", "three"].map((l) => pdf(text([l])))
-      expect(await Promise.all(files.map((f) => read(f)))).toEqual([
-        ["one"],
-        ["two"],
-        ["three"],
-      ])
-    } finally {
-      Worker.prototype.postMessage = start
-    }
-    expect(most).toBe(1)
+    // The first file holds the reader (its thread never answers) until its
+    // memory reading goes over the budget, after the others have their say.
+    let over = false
+    const read = pdfReader({ worker: silent(), maxWaiting: 1, maxWaitMs: 50 })
+    await readings(
+      () => Promise.resolve({ used_heap_size: over ? 193 * MB : MB }),
+      async () => {
+        const bytes = pdf(text(["x"]))
+        const first = read(bytes)
+        // One may wait; it gives up after 50 ms rather than outlive a proxy.
+        const second = read(bytes)
+        // The queue is full: refused at once.
+        const third = read(bytes)
+        await expect(third).rejects.toBeInstanceOf(StatementBusyError)
+        await expect(second).rejects.toBeInstanceOf(StatementBusyError)
+        over = true
+        await expect(first).rejects.toThrow(
+          new StatementError("The PDF has too much to read")
+        )
+      }
+    )
   })
 
   it("reads one file at a time, each thread gone before the next", async () => {
@@ -411,6 +491,23 @@ describe("statement worker", () => {
     ).rejects.toThrow(new StatementError("The PDF has too much to read"))
     expect(asked).toBe(3)
     expect(most).toBe(1)
+  })
+
+  it("caps inflation at the budget when a job names no limit", async () => {
+    const { Worker } = await import("node:worker_threads")
+    const answer = (bytes: Uint8Array) => {
+      const thread = new Worker(worker)
+      thread.postMessage({ bytes })
+      return new Promise<unknown>((resolve, reject) => {
+        thread.once("message", resolve)
+        thread.once("error", reject)
+      }).finally(() => thread.terminate())
+    }
+    expect(await answer(pdf(text(["x"])))).toEqual({ lines: ["x"] })
+    expect(await answer(inflating())).toEqual({
+      error: "The PDF has too much to read",
+      statement: true,
+    })
   })
 
   it("calls a worker whose code cannot load a server fault, not a bad file", async () => {

@@ -284,25 +284,32 @@ MoneyAccount 1──* Entry 1──* Split ──? Payment      (a bank charge t
   each PDF in a fresh worker thread of its own
   (`server/statement-worker.ts`), one file at a time, the next only once
   the last thread is gone. Its memory is bounded two ways, because the
-  library decodes in two ways. Content streams, fonts and character maps
-  are inflated natively through `DecompressionStream`, off the JavaScript
-  thread and as fast as the CPU allows; the thread replaces that global
-  with one that counts every chunk before the library sees it and stops
-  at 192 MB in total, so that bound holds on any CPU
-  (`server/importers/inflate-cap.ts`). Everything else (predictors, LZW,
-  object streams, an image posing as a font, the library's own objects)
-  is JavaScript, which a reading of the thread's heap and buffers
-  interrupts: those readings run every 25 ms from the moment the thread is
-  online until it is gone (the next only after the last one answered, and
-  a reading the thread could not give is asked for again, never the end
-  of the watch), and the thread ends past 192 MB. Buffers count when they
-  are allocated, before their pages are touched, so one huge allocation
-  is caught before it costs memory. The heap itself is capped at 256 MB
-  (a 400-page statement peaks near 50 MB). With a 45-second deadline, a
-  file past any of these fails alone as "too much to read". A request
-  waits at most 10 seconds for its turn and is told the server is busy
-  (503), so it
-  stays within a proxy's usual minute. The release bundle leaves out the
+  library decodes in two ways, and both are required. Content streams,
+  fonts and character maps are inflated natively through
+  `DecompressionStream`, off the JavaScript thread and as fast as the CPU
+  allows; the thread replaces that global with one that counts every chunk
+  before the library sees it and stops at 192 MB in total and 96 MB in any
+  one stream (the library copies a stream's chunks into one buffer at its
+  end, so it briefly holds twice the stream), so that bound holds on any
+  CPU (`server/importers/inflate-cap.ts`). A stream past a cap is held
+  back, not failed: the library answers a failed `DecompressionStream` by
+  inflating the same stream again in JavaScript. Much never reaches the
+  native inflater at all: predictors, LZW, object streams, an image posing
+  as a font, a Flate stream whose header Node refuses but the library does
+  not (a window size past 32 KB, CINFO above 7), and from pdf.js 6.5 any
+  Flate stream under 1 KB compressed, which it inflates in JavaScript. All
+  of that, and the library's own objects, is bounded only by readings of
+  the thread's heap and buffers, which interrupt JavaScript: the first as
+  soon as the thread is online, then every 25 ms until it is gone (the
+  next only after the last one answered, and a reading the thread could
+  not give is asked for again, never the end of the watch); the thread
+  ends past 192 MB. Buffers count when they are allocated, before their
+  pages are touched, so one huge allocation is caught before it costs
+  memory. The heap itself is capped at 256 MB (a 400-page statement peaks
+  near 50 MB). With a 45-second deadline, a file past any of these fails
+  alone as "too much to read". A request waits at most 10 seconds for its
+  turn and is told the server is busy (503), so it stays within a proxy's
+  usual minute. The release bundle leaves out the
   in-process fallback that tests and `tsx` use, and with it the PDF
   library: a release without the worker file says so instead of reading on
   the server's own thread, and a worker that cannot load a chunk of its
