@@ -2061,6 +2061,20 @@ the form. The setup also marks the owner's tour done: its offer lies under
 any dialog a test opens, where a press on Skip lands on the scrim, so only
 the tour's own test asks for it again.
 
+**End-to-end tests read motion on its own clock, not on painted frames.**
+A test that something stays still while it animates holds the animation
+and steps it through evenly spaced points of its timeline
+(`tests/e2e/opening.ts`), with a frame between points so the effects,
+observers and timers the change starts still run. One that waits for a
+scroll or an animation to reach a state watches for that state inside the
+page, on the frame it happens. Counting `requestAnimationFrame` frames, or
+acting a few round trips to the browser after a condition held, left the
+result to the machine: headless WebKit on a Linux runner paints a few
+frames a second while a glass dialog opens, and a busy runner let a smooth
+scroll finish before the test could stop it. Rejected: stretching
+animations with injected durations, and longer thresholds, which only
+move the line a slower machine crosses.
+
 **Writes after a session ends.** A reset, sign-out or block can commit
 between the arrival check and the write. The router reads the body, then
 checks access again; the handler checks once more as it starts, and a slow
