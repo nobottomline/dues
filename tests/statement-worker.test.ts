@@ -239,6 +239,28 @@ describe("statement worker", () => {
     expect(await read(pdf(text(["after"])))).toEqual(["after"])
   })
 
+  it("stops inflating at the budget without a single memory reading", async () => {
+    // Readings that see nothing: the thread itself counts what it inflates,
+    // however fast the CPU, in one stream or across several.
+    const read = pdfReader({ worker })
+    const blind = () => Promise.resolve({})
+    const many = pdf(
+      ["a", "b", "c", "d"].map((l) => Buffer.concat([text([l]), spaces(60)]))
+    )
+    for (const bytes of [inflating(), many]) {
+      const rss = process.memoryUsage().rss
+      await expect(readings(blind, () => read(bytes))).rejects.toThrow(
+        new StatementError("The PDF has too much to read")
+      )
+      expect(process.memoryUsage().rss - rss).toBeLessThan(450 * MB)
+    }
+    // Under the budget, every stream is read.
+    const few = pdf(
+      ["a", "b"].map((l) => Buffer.concat([text([l]), spaces(1)]))
+    )
+    expect(await readings(blind, () => read(few))).toEqual(["ab"])
+  })
+
   it("ends a file the library decodes in JavaScript by its memory", async () => {
     const bytes = predicted()
     expect(bytes.length).toBeLessThan(1_500_000)

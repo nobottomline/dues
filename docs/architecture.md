@@ -283,13 +283,25 @@ MoneyAccount 1──* Entry 1──* Split ──? Payment      (a bank charge t
   file with one compressed page inflated to 1.3 GB), so a release reads
   each PDF in a fresh worker thread of its own
   (`server/statement-worker.ts`), one file at a time, the next only once
-  the last thread is gone. The thread has a 256 MB heap limit, but the
-  library inflates streams into buffers outside the heap, so its heap and
-  buffers together are polled every 25 ms (the next reading only after the
-  last one answered) and the thread ends past 192 MB
-  (a 400-page statement peaks near 50 MB); with a 45-second deadline, a
-  file past either fails alone as "too much to read". A request waits at
-  most 10 seconds for its turn and is told the server is busy (503), so it
+  the last thread is gone. Its memory is bounded two ways, because the
+  library decodes in two ways. Content streams, fonts and character maps
+  are inflated natively through `DecompressionStream`, off the JavaScript
+  thread and as fast as the CPU allows; the thread replaces that global
+  with one that counts every chunk before the library sees it and stops
+  at 192 MB in total, so that bound holds on any CPU
+  (`server/importers/inflate-cap.ts`). Everything else (predictors, LZW,
+  object streams, an image posing as a font, the library's own objects)
+  is JavaScript, which a reading of the thread's heap and buffers
+  interrupts: those readings run every 25 ms from the moment the thread is
+  online until it is gone (the next only after the last one answered, and
+  a reading the thread could not give is asked for again, never the end
+  of the watch), and the thread ends past 192 MB. Buffers count when they
+  are allocated, before their pages are touched, so one huge allocation
+  is caught before it costs memory. The heap itself is capped at 256 MB
+  (a 400-page statement peaks near 50 MB). With a 45-second deadline, a
+  file past any of these fails alone as "too much to read". A request
+  waits at most 10 seconds for its turn and is told the server is busy
+  (503), so it
   stays within a proxy's usual minute. The release bundle leaves out the
   in-process fallback that tests and `tsx` use, and with it the PDF
   library: a release without the worker file says so instead of reading on

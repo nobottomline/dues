@@ -11,11 +11,14 @@ import { StatementBusyError, StatementError, TOO_MUCH_TO_READ } from "./errors"
  * of its own, so such a file fails alone (as "too much to read") instead
  * of stalling or taking down the server:
  *
+ * - what the library inflates natively (content streams, fonts, character
+ *   maps) is counted chunk by chunk in the thread and stops at `MEMORY_MB`
+ *   in total (./inflate-cap.ts), whatever the CPU's speed;
  * - the heap limit bounds what the library keeps as JavaScript objects;
- * - the buffers it inflates streams into live outside that heap, so the
- *   thread's heap and buffers together are read every `POLL_MS` from the
- *   moment the thread runs until it is gone, and the thread ends past
- *   `MEMORY_MB`;
+ * - everything else it decodes (in JavaScript, interruptible) lands in the
+ *   heap or in buffers outside it, so the thread's heap and buffers
+ *   together are read every `POLL_MS` from the moment the thread runs
+ *   until it is gone, and the thread ends past `MEMORY_MB`;
  * - a deadline bounds the time.
  *
  * One file at a time, each in a fresh thread that is gone before the next
@@ -195,7 +198,7 @@ export function pdfReader(options: PdfReaderOptions): Read {
         )
       )
       worker.once("exit", () => finish(() => reject(new Error("PDF failed"))))
-      worker.postMessage({ bytes, maxPages })
+      worker.postMessage({ bytes, maxPages, inflateLimit: memory })
     })
 
   return async (bytes, maxPages) => {
