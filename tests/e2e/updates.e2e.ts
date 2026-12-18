@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test"
 import type { UpdateOverview, UpdateRun } from "../../shared/update"
 import { MANUAL_DOCKER_UPDATE } from "../../src/features/update/update-state"
+import { movedWhileOpening, openingSamples, recordOpening } from "./opening"
 import { signIn } from "./owner-session"
 
 // Settings → Server → Updates, in every state the server can report. The
@@ -383,85 +384,23 @@ test("the update from the button to the new release's notes", async ({
   await expect(news).toBeHidden()
 })
 
-/**
- * Every frame of the progress dialog's entrance: its height and where its
- * status sits inside it, read from layout offsets (see dialogs.e2e.ts).
- */
-const recordOpening = (page: Page) =>
-  page.addInitScript(() => {
-    const frames: [number, number][] = []
-    const w = window as unknown as {
-      frames: typeof frames
-      ended?: boolean
-    }
-    w.frames = frames
-    const tick = () => {
-      const popup = document.querySelector<HTMLElement>(
-        "[data-slot=dialog-content],[data-slot=drawer-popup]"
-      )
-      const status = popup?.querySelector<HTMLElement>(
-        "[data-testid=update-status]"
-      )
-      const entering = popup
-        ?.getAnimations()
-        .some((a) => a.playState === "running")
-      if (frames.length && !entering) {
-        w.ended = true
-        return
-      }
-      if (popup && status && entering) {
-        let offset = 0
-        for (
-          let el: HTMLElement | null = status;
-          el && el !== popup;
-          el = el.offsetParent as HTMLElement | null
-        )
-          offset += el.offsetTop
-        frames.push([popup.offsetHeight, offset])
-      }
-      requestAnimationFrame(tick)
-    }
-    requestAnimationFrame(tick)
-  })
-
-const stillWhileOpening = async (page: Page) => {
-  await expect
-    .poll(() =>
-      page.evaluate(() => (window as unknown as { ended?: boolean }).ended)
-    )
-    .toBe(true)
-  const frames = await page.evaluate(
-    () => (window as unknown as { frames: [number, number][] }).frames
-  )
-  expect(frames.length, "frames of the entrance").toBeGreaterThan(5)
-  const [height, offset] = frames.at(-1)!
-  expect(
-    frames.filter(
-      ([h, o]) => Math.abs(h - height) > 1 || Math.abs(o - offset) > 1
-    ),
-    "frames where the dialog or its status moved"
-  ).toEqual([])
-}
-
 // Also in the WebKit pass.
 test("the progress dialog opens at its final size", async ({ page }) => {
-  await page.addInitScript(() => {
-    document.addEventListener("DOMContentLoaded", () => {
-      // A slow entrance, so many frames of it can be checked.
-      const style = document.createElement("style")
-      style.textContent =
-        "[data-slot=dialog-content]{animation-duration:900ms!important}[data-slot=drawer-popup]{transition-duration:900ms!important}"
-      document.head.append(style)
-    })
-  })
-  await recordOpening(page)
+  await recordOpening(
+    page,
+    "[data-slot=dialog-content],[data-slot=drawer-popup]",
+    ["[data-testid=update-status]"]
+  )
   await standIn(
     page,
     overview({ available: offer(), run: run({ step: "stop" }) })
   )
   await signIn(page, "/settings?section=server")
   await updates(page).getByRole("button", { name: "Show progress" }).click()
-  await stillWhileOpening(page)
+  expect(
+    movedWhileOpening(await openingSamples(page)),
+    "points of the entrance where the dialog or its status moved"
+  ).toEqual([])
 })
 
 test("a run that rolled back says so, with its error and backup", async ({
