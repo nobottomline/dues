@@ -148,6 +148,28 @@ key that is not in that list.
   gh release upload "$tag" dues-release.json --clobber
   ```
 
+## Verifying an image
+
+`release.yml` signs each GHCR image digest keylessly through GitHub OIDC with
+Cosign v3. Verify an image (by version tag or `@sha256:<digest>` from
+`dues-build.json`) with Cosign v3:
+
+```bash
+cosign verify ghcr.io/nobottomline/dues:<version> \
+  --certificate-identity-regexp '^https://github\.com/nobottomline/dues/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Cosign v3 writes signatures in the Sigstore bundle format, stored on GHCR under
+the OCI referrers tag schema (`sha256-<hex>`) rather than v2's `.sig`. On
+Cosign v2 (2.6+), pass `--new-bundle-format`.
+
+Release tarballs carry GitHub build provenance attestations:
+
+```bash
+gh attestation verify dues-<version>-linux-x64.tar.gz --repo nobottomline/dues
+```
+
 ## Trying it locally
 
 ```bash

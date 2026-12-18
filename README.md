@@ -211,6 +211,9 @@ binaries for Linux, macOS and Windows): copy it to the server and run
 The server refuses sign-ins and changes from any address other than
 `DUES_BASE_URL`, and says so in its log.
 
+To verify a release image or tarball before deploying it, see
+[Verifying an image](RELEASING.md#verifying-an-image).
+
 ## Configuration
 
 | Variable                                           | Default                        | Purpose                                                                                                                                                                                                                                                                                                                                                                                                             |
