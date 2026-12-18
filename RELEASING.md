@@ -31,7 +31,23 @@ why it works this way.
    `docker compose pull` would otherwise take a build nobody announced,
    without the updater's backup and migration.
 
-3. **Write the notes** in the draft, for the people who run Dues: what
+3. **First release only: make the GHCR package public.** GHCR creates a new
+   container package as private even for a public repository; if left private,
+   anonymous `docker pull ghcr.io/nobottomline/dues` and in-app updates for
+   Docker installs fail. After `release.yml` finishes and before publishing the
+   draft, open the `dues` package under `nobottomline` on GitHub → **Package
+   settings** → **Danger Zone** → **Change visibility** → **Public** (GitHub
+   has no REST API endpoint to change package visibility). Under **Manage
+   Actions access**, confirm `nobottomline/dues` has **Write** access (it does
+   by default because this repository's workflow created the package). Then
+   verify anonymous access without GHCR credentials (logged out, or with
+   `DOCKER_CONFIG=$(mktemp -d)`):
+
+   ```bash
+   docker manifest inspect ghcr.io/nobottomline/dues:0.1.0
+   ```
+
+4. **Write the notes** in the draft, for the people who run Dues: what
    changed for them and anything they must do. Admins read them in the
    app. Two markers, as HTML comments GitHub does not show, change what
    installs do; the app never shows them:
@@ -44,7 +60,7 @@ why it works this way.
    Any other `dues:` marker fails the signing, so a typo cannot pass
    silently.
 
-4. **Publish** it, not as a pre-release. `release-publish.yml` checks the
+5. **Publish** it, not as a pre-release. `release-publish.yml` checks the
    assets and the image, signs `dues-release.json` and attaches it, then
    points the image's `1.4` tag at it if it is the highest published 1.4.x
    and `latest` if it is the highest of all. Until the file is attached,
