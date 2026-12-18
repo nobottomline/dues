@@ -90,10 +90,43 @@ function matchesApplied(theme: ResolvedTheme): boolean {
   return true
 }
 
+/** "#FFF", "#fff" and "#ffffff" alike. */
+function sameColor(a: string, b: string): boolean {
+  const norm = (v: string) => {
+    const t = v.trim().toLowerCase()
+    return /^#[0-9a-f]{3}$/.test(t) ? t.replace(/[0-9a-f]/g, "$&$&") : t
+  }
+  return norm(a) === norm(b)
+}
+
+/**
+ * Whether writing the theme changes anything on screen. Most often it
+ * does not on a page theme-init.js had nothing cached for (a new or
+ * cleared browser, every end-to-end test): the default theme's values
+ * are the stylesheet's own, and a channel companion the stylesheet does
+ * not declare is read by nothing (see scripts/legacy-css.ts).
+ */
+function changesScreen(theme: ResolvedTheme): boolean {
+  const root = document.documentElement
+  const isDark = theme.kind === "dark"
+  if (root.classList.contains("dark") !== isDark) return true
+  if (root.classList.contains("light") === isDark) return true
+  const shown = getComputedStyle(root)
+  return Object.entries(themeCssVars(theme.tokens)).some(([name, value]) => {
+    const now = shown.getPropertyValue(name)
+    return now.trim() !== "" && !sameColor(now, value)
+  })
+}
+
 function apply(theme: ResolvedTheme) {
   if (matchesApplied(theme)) return
   const root = document.documentElement
-  root.classList.add("theme-switching")
+  // Transitions are held off for two frames so colors switch at once, but
+  // only when they do switch: held off for nothing as the app starts, they
+  // would take its first motion with them, a sheet the address opens
+  // appearing without its entrance on a slow device.
+  const visible = changesScreen(theme)
+  if (visible) root.classList.add("theme-switching")
   root.classList.toggle("dark", theme.kind === "dark")
   root.classList.toggle("light", theme.kind === "light")
   for (const [name, value] of Object.entries(themeCssVars(theme.tokens)))
@@ -107,9 +140,10 @@ function apply(theme: ResolvedTheme) {
         ? theme.tokens.background
         : theme.tokens.surface
     )
-  requestAnimationFrame(() =>
-    requestAnimationFrame(() => root.classList.remove("theme-switching"))
-  )
+  if (visible)
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => root.classList.remove("theme-switching"))
+    )
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {

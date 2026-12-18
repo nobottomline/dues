@@ -122,10 +122,19 @@ test("keeps the month chart under the pointer when a month is picked", async ({
     await expect(
       page.getByRole("radio", { name: "Month", exact: true })
     ).toBeChecked()
-    // Drawn until the month is here, however long it takes, and a moment
-    // after.
+    // Drawn until the month is here, however long it takes, then for a
+    // moment and at least three frames more: counted from the month, not
+    // overall, as a slow runner paints only a few frames a second.
     await expect(page.getByText(/ in review$/)).toBeVisible()
+    const frames = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { still: { drawn: number[] } }).still.drawn
+            .length
+      )
+    const here = await frames()
     await page.waitForTimeout(500)
+    await expect.poll(frames).toBeGreaterThanOrEqual(here + 3)
     const drawn = await page.evaluate(() => {
       const state = (
         window as unknown as { still: { drawn: number[]; done: boolean } }
@@ -133,7 +142,6 @@ test("keeps the month chart under the pointer when a month is picked", async ({
       state.done = true
       return state.drawn
     })
-    expect(drawn.length).toBeGreaterThan(10)
     for (const y of drawn) expect(Math.abs(y - before)).toBeLessThan(1)
   } finally {
     await clean()
