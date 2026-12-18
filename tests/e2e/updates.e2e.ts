@@ -305,10 +305,10 @@ const box = (page: Page) =>
 
 /**
  * The progress dialog's box once it has opened: the only dialog left on
- * the page, past its starting style, and with nothing of its entrance
- * still running. Waited for rather than timed: on a slow runner the
- * confirmation was still fading out, or the sheet still sliding in, when
- * a fixed pause ran out.
+ * the page and the one with the status, past its starting style, and with
+ * nothing of its entrance still running. Waited for rather than timed: on
+ * a slow runner the confirmation was still fading out, or the sheet still
+ * sliding in, when a fixed pause ran out.
  */
 async function openedBox(page: Page) {
   await page.waitForFunction(() => {
@@ -318,6 +318,7 @@ async function openedBox(page: Page) {
     const popup = popups[0]
     return (
       popups.length === 1 &&
+      !!popup!.querySelector("[data-testid=update-status]") &&
       !popup!.hasAttribute("data-starting-style") &&
       popup!
         .getAnimations({ subtree: true })
