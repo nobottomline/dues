@@ -351,26 +351,63 @@ test("a month's figures and its lines change together", async ({ page }) => {
     }
     requestAnimationFrame(tick)
   })
+  const operationsLanded = (q: string, withMonth: boolean) =>
+    page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname === "/api/v1/spending/operations" &&
+        url.searchParams.get("q") === q &&
+        url.searchParams.has("month") === withMonth &&
+        response.ok()
+      )
+    })
+  const nextFrames = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    )
   // The same must hold while a search is on: the figures wait for the
   // searched lines of the new month, not for lines nobody is looking at.
+  const firstShop = operationsLanded("shop", false)
   await page.getByPlaceholder("Search").first().fill("shop")
-  await expect(page.getByText("Month before shop").first()).toHaveCount(0)
+  await firstShop
+  await expect(
+    page.getByRole("button", { name: /This month shop/ }).first()
+  ).toBeVisible()
+  await expect(page.getByText("Month before shop")).toHaveCount(0)
   const month = page.locator("span.min-w-36")
   const first = await month.textContent()
+  const prevShop = operationsLanded("shop", true)
   await page.getByRole("button", { name: "Previous month" }).click()
   await expect(month).not.toHaveText(first ?? "", { timeout: 10_000 })
-  // Give the slow lines time to land and the page to settle.
-  await page.waitForTimeout(1_200)
+  await prevShop
+  await expect(
+    page.getByRole("button", { name: /Month before shop/ }).first()
+  ).toBeVisible()
+  await expect(page.getByText("This month shop")).toHaveCount(0)
+  await nextFrames()
   const before = await month.textContent()
   // A different search: this month's figures stay in hand, but nobody has
   // asked for its lines under this search yet.
+  const prevMonthSearch = operationsLanded("month", true)
   await page.getByPlaceholder("Search").first().fill("month")
-  await page.waitForTimeout(1_500)
+  await prevMonthSearch
+  await expect(
+    page.getByRole("button", { name: /Month before shop/ }).first()
+  ).toBeVisible()
   // "Today" goes back to a month whose figures are already cached, while
   // its lines have to be read: the halves must still move together.
+  const todayMonthSearch = operationsLanded("month", false)
   await page.getByRole("button", { name: "Today" }).click()
   await expect(month).toHaveText(first ?? "", { timeout: 10_000 })
-  await page.waitForTimeout(1_200)
+  await todayMonthSearch
+  await expect(
+    page.getByRole("button", { name: /This month shop/ }).first()
+  ).toBeVisible()
+  await expect(page.getByText("Month before shop")).toHaveCount(0)
+  await nextFrames()
   const seen = await page.evaluate(
     () => (window as unknown as { __mixed: string[] }).__mixed
   )
