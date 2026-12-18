@@ -2088,16 +2088,24 @@ move the line a slower machine crosses.
 **The CLA check runs without `pull_request_target`.** GitHub blocks that
 event in public repositories unless a repository policy allows it, and
 every CLA run ended in a startup failure once the repository went public.
-`cla-request.yml` runs on `pull_request` with a read-only token and does
+`cla-request.yml` runs on `pull_request` with no permissions and does
 nothing; `cla.yml` runs from the default branch on `workflow_run` when it
-finishes, finds the open pull request by the run's head commit (a fork's
-is not listed on the run), and posts the status and the comment. Signing
-and `recheck` comments still arrive through `issue_comment`. Neither job
-checks out or runs the pull request's code. A first-time contributor's
-fork waits for a maintainer to approve its workflows before the check
-runs, as CI does. Rejected: a repository policy that lets
-`pull_request_target` through for `cla.yml`, which works but turns a
-security default off in a setting nobody sees in review.
+finishes. Signing and an exact `recheck` comment still arrive through
+`issue_comment`. The logic lives in `.github/scripts/cla.mjs`, tested in
+`tests/cla.test.ts`, and every job checks out the default branch for it,
+never the pull request. A `resolve` job finds the open pull requests whose
+head is the run's commit (a fork's are not listed on the run, so they are
+looked up by branch and head repository); the jobs after it queue on that
+number, the same group a comment on the pull request uses, so a signature
+and a push never race. The status is success on a commit only when every
+pull request with that head passes, and the signatures are read again
+before a failure is posted. Only the job for a signing comment may write
+contents (the signatures branch); the others can post statuses and
+comments and read. A first-time contributor's fork waits for a maintainer
+to approve its workflows before the check runs, as CI does. Rejected: a
+repository policy that lets `pull_request_target` through for `cla.yml`,
+which works but turns a security default off in a setting nobody sees in
+review.
 
 **Writes after a session ends.** A reset, sign-out or block can commit
 between the arrival check and the write. The router reads the body, then
