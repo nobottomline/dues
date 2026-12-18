@@ -1005,6 +1005,9 @@ function serviceBalance(
     currency: r.faceCurrency ?? r.currency,
     amountMinor: r.faceAmountMinor ?? r.amountMinor,
   })
+  // Refunds of one top-up add up before its credit is taken back, so
+  // parts that make the whole return all of it, never more.
+  const returned = new Map<string, number>()
   let used = false
   for (const r of rows) {
     if (r.kind === "top_up") {
@@ -1018,18 +1021,17 @@ function serviceBalance(
     } else if (r.kind === "refund" && r.refundOfId) {
       const topUp = byId.get(r.refundOfId)
       if (topUp?.kind !== "top_up") continue
-      const credit = topUpCredit(topUp)
       const share = refundShare(r, topUp)
       if (share === null) {
         // Nothing to compare it with: it takes back what it says it returns.
         const m = money(r)
         add(m.currency, -m.amountMinor)
-      } else
-        add(
-          credit.currency,
-          -Math.round(credit.amountMinor * Math.min(share, 1))
-        )
+      } else returned.set(topUp.id, (returned.get(topUp.id) ?? 0) + share)
     }
+  }
+  for (const [id, share] of returned) {
+    const credit = topUpCredit(byId.get(id)!)
+    add(credit.currency, -Math.round(credit.amountMinor * Math.min(share, 1)))
   }
   if (!used) return []
   return [...sums]

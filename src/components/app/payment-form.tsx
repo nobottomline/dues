@@ -40,12 +40,6 @@ import {
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  InputGroupText,
-} from "@/components/ui/input-group"
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -255,6 +249,12 @@ function PaymentForm({
   const [creditCurrencyChoice, setCreditCurrencyChoice] = useState<
     string | null
   >(base.creditCurrency ?? null)
+  // Filled in from the account's last top-up, not typed: the next account
+  // picked may replace it.
+  const creditPrefilled = useRef(false)
+  // An older top-up's face value field stays while it is edited, and so
+  // does one filled in when the card changes.
+  const [faceTouched, setFaceTouched] = useState(false)
   const [externalId, setExternalId] = useState(
     editing ? (base.externalId ?? "") : ""
   )
@@ -388,6 +388,7 @@ function PaymentForm({
     kind,
     plan,
     amount,
+    credit,
     channel,
     methodChoice,
     accounts: lookups.accounts,
@@ -398,6 +399,7 @@ function PaymentForm({
       kind,
       plan,
       amount,
+      credit,
       channel,
       methodChoice,
       accounts: lookups.accounts,
@@ -440,13 +442,19 @@ function PaymentForm({
       setAmount(toDecimalString(price.minor, price.currency))
       setCurrency(price.currency)
       // A service that keeps the same fee on every top-up credits the same.
+      // A credit typed here stays; one another account filled in goes.
       if (
         current.kind === "top_up" &&
-        last.creditAmountMinor != null &&
-        last.creditCurrency
+        (!current.credit.trim() || creditPrefilled.current)
       ) {
-        setCredit(toDecimalString(last.creditAmountMinor, last.creditCurrency))
-        setCreditCurrencyChoice(last.creditCurrency)
+        const kept = last.creditAmountMinor != null && last.creditCurrency
+        setCredit(
+          kept
+            ? toDecimalString(last.creditAmountMinor!, last.creditCurrency!)
+            : ""
+        )
+        setCreditCurrencyChoice(kept ? last.creditCurrency! : null)
+        creditPrefilled.current = Boolean(kept)
       }
     }
     if (!current.channel && last.channel) setChannel(last.channel)
@@ -589,25 +597,27 @@ function PaymentForm({
   const amountMinor = priceMinor
   const faceMinor =
     !cardCurrency && faceAmount ? parseAmount(faceAmount, faceCurrency) : null
-  const creditCurrency = creditCurrencyChoice ?? currency
-  const creditMinor =
-    kind === "top_up" && credit.trim()
-      ? parseAmount(credit, creditCurrency)
-      : null
-  // What the service kept, told against the price in the same currency.
-  const notCreditedMinor =
-    creditMinor !== null &&
-    amountMinor !== null &&
-    creditCurrency === currency &&
-    amountMinor > creditMinor
-      ? amountMinor - creditMinor
-      : null
-  // Stored only when it differs from what the top-up credits anyway: its
-  // face value in another currency, else its price.
+  // What the top-up credits when the field is left empty, as the balance
+  // counts it: its face value in another currency, else its price.
   const creditByDefault =
     !cardCurrency && faceMinor !== null
       ? { minor: faceMinor, currency: faceCurrency }
       : { minor: amountMinor, currency }
+  const creditCurrency = creditCurrencyChoice ?? creditByDefault.currency
+  const creditMinor =
+    kind === "top_up" && credit.trim()
+      ? parseAmount(credit, creditCurrency)
+      : null
+  // What the service kept, told in the credit's currency.
+  const notCreditedMinor =
+    creditMinor !== null &&
+    creditMinor >= 0 &&
+    creditByDefault.minor !== null &&
+    creditCurrency === creditByDefault.currency &&
+    creditByDefault.minor > creditMinor
+      ? creditByDefault.minor - creditMinor
+      : null
+  // Stored only when it differs from what the top-up credits anyway.
   const storedCredit =
     creditMinor !== null &&
     !(
@@ -1153,67 +1163,71 @@ function PaymentForm({
           )}
 
           {kind === "top_up" && (
-            <div className="grid grid-cols-[1fr_auto] gap-3">
-              <Field data-invalid={touched && !!errors.credit}>
-                <FieldLabel htmlFor="pf-credit">
-                  {t("form.credited")}
-                </FieldLabel>
-                <InputGroup className="h-10">
-                  <InputGroupInput
+            <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+                <Field data-invalid={touched && !!errors.credit}>
+                  <FieldLabel htmlFor="pf-credit">
+                    {t("form.credited")}
+                  </FieldLabel>
+                  <Input
                     id="pf-credit"
                     inputMode="decimal"
                     autoComplete="off"
                     placeholder={
-                      amountMinor !== null && creditCurrency === currency
-                        ? toDecimalString(amountMinor, currency)
+                      creditByDefault.minor !== null &&
+                      creditCurrency === creditByDefault.currency
+                        ? toDecimalString(creditByDefault.minor, creditCurrency)
                         : "0"
                     }
                     value={credit}
-                    onChange={(e) => setCredit(e.target.value)}
+                    onChange={(e) => {
+                      setCredit(e.target.value)
+                      creditPrefilled.current = false
+                      // A typed credit keeps its currency when the price's
+                      // changes underneath it (another card, say).
+                      if (creditCurrencyChoice === null)
+                        setCreditCurrencyChoice(creditCurrency)
+                    }}
                     aria-invalid={touched && !!errors.credit}
                     aria-describedby={
                       notCreditedMinor !== null ? "pf-credit-kept" : undefined
                     }
-                    className="tabular"
+                    className="h-10 tabular"
                   />
-                  {notCreditedMinor !== null && (
-                    <InputGroupAddon align="inline-end" className="min-w-0">
-                      <InputGroupText
-                        id="pf-credit-kept"
-                        className="truncate font-figure text-xs"
-                      >
-                        {t("form.notCredited", {
-                          amount: f.money(notCreditedMinor, currency),
-                        })}
-                      </InputGroupText>
-                    </InputGroupAddon>
-                  )}
-                </InputGroup>
-                {touched && errors.credit && (
-                  <FieldError>{errors.credit}</FieldError>
-                )}
-              </Field>
-              <Field className="w-28">
-                <FieldLabel>{t("form.currency")}</FieldLabel>
-                <Select
-                  value={creditCurrency}
-                  onValueChange={(v) => setCreditCurrencyChoice(v as string)}
-                >
-                  <SelectTrigger className="h-10! w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(currencies.includes(creditCurrency)
-                      ? currencies
-                      : [...currencies, creditCurrency]
-                    ).map((c) => (
-                      <SelectItem key={c} value={c}>
-                        {c}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
+                </Field>
+                <Field className="w-28">
+                  <FieldLabel>{t("form.currency")}</FieldLabel>
+                  <Select
+                    value={creditCurrency}
+                    onValueChange={(v) => setCreditCurrencyChoice(v as string)}
+                  >
+                    <SelectTrigger className="h-10! w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(currencies.includes(creditCurrency)
+                        ? currencies
+                        : [...currencies, creditCurrency]
+                      ).map((c) => (
+                        <SelectItem key={c} value={c}>
+                          {c}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+              {touched && errors.credit ? (
+                <FieldError>{errors.credit}</FieldError>
+              ) : (
+                notCreditedMinor !== null && (
+                  <FieldDescription id="pf-credit-kept">
+                    {t("form.notCredited", {
+                      amount: f.money(notCreditedMinor, creditCurrency),
+                    })}
+                  </FieldDescription>
+                )
+              )}
             </div>
           )}
 
@@ -1612,7 +1626,10 @@ function PaymentForm({
               {/* A top-up says what it credited above; an older one
                   that kept it as a face value still shows it. */}
               {!cardCurrency &&
-                (kind !== "top_up" || base.faceAmountMinor != null) && (
+                (kind !== "top_up" ||
+                  base.faceAmountMinor != null ||
+                  faceTouched ||
+                  faceAmount !== "") && (
                   <Field data-invalid={!!errors.face}>
                     <FieldLabel htmlFor="pf-face">
                       {t("form.faceValue")}
@@ -1622,7 +1639,10 @@ function PaymentForm({
                         id="pf-face"
                         inputMode="decimal"
                         value={faceAmount}
-                        onChange={(e) => setFaceAmount(e.target.value)}
+                        onChange={(e) => {
+                          setFaceAmount(e.target.value)
+                          setFaceTouched(true)
+                        }}
                         placeholder="100"
                       />
                       <Select

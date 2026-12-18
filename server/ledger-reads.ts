@@ -778,6 +778,9 @@ export class LedgerReads {
           r.externalId,
           r.paidOn,
           amountSearchText(r.amountMinor, r.currency),
+          r.creditAmountMinor != null && r.creditCurrency
+            ? amountSearchText(r.creditAmountMinor, r.creditCurrency)
+            : null,
           r.currency !== reporting && r.reportingMinor !== null
             ? amountSearchText(r.reportingMinor, reporting)
             : null,

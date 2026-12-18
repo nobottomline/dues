@@ -802,7 +802,7 @@ export class Store {
       throw new ConflictError(
         "The credited amount needs both an amount and a currency"
       )
-    if (p.creditAmountMinor != null && p.kind !== "top_up")
+    if (!paymentRules.creditOnTopUp(p))
       throw new ConflictError("Only a top-up adds credit to the balance")
     // Paid from credit at the service: no money left a card or the owner's
     // budgets, and nobody pays it back; the top-up carried all of that.
@@ -1204,8 +1204,8 @@ export class Store {
       }
       // An account opened by a top-up does not renew; its first subscription
       // that takes effect (often bought from that balance) makes it one that
-      // does. One the owner switched off themselves holds other records or
-      // none, and stays off.
+      // does, at the interval its period implies. One the owner switched off
+      // holds other records or none, and stays off.
       if (
         !input.id &&
         input.payment.kind === "subscription" &&
@@ -1220,9 +1220,26 @@ export class Store {
                 .from(payments)
                 .where(eq(payments.accountId, accountId))
                 .all()
+                .map((k) => k.kind)
             : []
-        if (kinds.length === 1 && kinds[0].kind === "top_up")
-          this.updateAccount(accountId, { renewal: "manual" })
+        if (
+          kinds.includes("top_up") &&
+          kinds.every((k) => k === "top_up" || k === "refund")
+        ) {
+          const implied =
+            input.payment.periodStart && input.payment.periodEnd
+              ? intervalFromPeriod(
+                  input.payment.periodStart,
+                  input.payment.periodEnd
+                )
+              : null
+          this.updateAccount(accountId, {
+            renewal: "manual",
+            ...(implied
+              ? { intervalUnit: implied.unit, intervalCount: implied.count }
+              : {}),
+          })
+        }
       }
 
       let planId: string | null = null

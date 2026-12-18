@@ -580,6 +580,36 @@ describe("the balance itself", () => {
     ])
   })
 
+  it("adds refunds of one top-up up before taking its credit back", () => {
+    const thirds = pay({
+      kind: "top_up",
+      amountMinor: 300,
+      creditAmountMinor: 200,
+      creditCurrency: "USD",
+    })
+    const part = (topUp: Payment, amountMinor: number) =>
+      pay({ kind: "refund", amountMinor, refundOfId: topUp.id })
+    // Three thirds return the whole credit, not a cent more.
+    expect(
+      summarize([
+        thirds,
+        part(thirds, 100),
+        part(thirds, 100),
+        part(thirds, 100),
+      ]).balance
+    ).toEqual([{ currency: "USD", amountMinor: 0 }])
+    const fee = pay({
+      kind: "top_up",
+      amountMinor: 1292,
+      creditAmountMinor: 1000,
+      creditCurrency: "USD",
+    })
+    // More back than was paid still takes only what was credited.
+    expect(summarize([fee, part(fee, 800), part(fee, 800)]).balance).toEqual([
+      { currency: "USD", amountMinor: 0 },
+    ])
+  })
+
   it("is empty for an account that never used one", () => {
     expect(summarize([pay({ amountMinor: 500 })]).balance).toEqual([])
   })
@@ -752,6 +782,28 @@ describe("a top-up that credits less than it charged", () => {
     ])
   })
 
+  it("restores a top-up's credit from a backup", async () => {
+    const doc = (await call("/api/v1/export")).json as {
+      payments: (Payment & Record<string, unknown>)[]
+    }
+    const exported = doc.payments.find((p) => p.id === topUpId)!
+    doc.payments = [{ ...exported, id: "credit-restored", externalId: null }]
+    const res = await call("/api/v1/import", {
+      body: { document: doc, dryRun: false },
+    })
+    expect(res.status, JSON.stringify(res.json)).toBe(200)
+    expect(
+      sqlite
+        .prepare(
+          "select amount_minor as a, credit_amount_minor as c, credit_currency as cc from payments where id = 'credit-restored'"
+        )
+        .get()
+    ).toEqual({ a: 1292, c: 1000, cc: "USD" })
+    await call("/api/v1/payments/bulk-delete", {
+      body: { ids: ["credit-restored"] },
+    })
+  })
+
   it("leaves renewal off on an account the owner switched off", async () => {
     const svc = (
       await call("/api/v1/services", { body: { name: "Year Pass" } })
@@ -816,6 +868,68 @@ describe("a top-up that credits less than it charged", () => {
       })
     expect((await sub("void")).status).toBe(201)
     expect(renewal(opened)).toBe("off")
+  })
+
+  it("renews a top-up account at the interval its first subscription buys", async () => {
+    const opened = (
+      await call("/api/v1/payments/compose", {
+        body: {
+          service: { name: "Yearly Credits" },
+          payment: {
+            kind: "top_up",
+            paidOn: "2026-01-01",
+            amountMinor: 5000,
+            currency: "USD",
+            methodId: null,
+          },
+        },
+      })
+    ).json.accountId as string
+    // A refund of a mistaken second top-up is no sign renewal was switched off.
+    const second = (
+      await call("/api/v1/payments", {
+        body: {
+          accountId: opened,
+          kind: "top_up",
+          paidOn: "2026-01-01",
+          amountMinor: 1000,
+          currency: "USD",
+        },
+      })
+    ).json.id
+    await call("/api/v1/payments", {
+      body: {
+        accountId: opened,
+        kind: "refund",
+        paidOn: "2026-01-02",
+        amountMinor: 1000,
+        currency: "USD",
+        refundOfId: second,
+      },
+    })
+    const sub = await call("/api/v1/payments/compose", {
+      body: {
+        service: { name: "Yearly Credits" },
+        account: { id: opened },
+        payment: {
+          kind: "subscription",
+          paidOn: "2026-01-02",
+          periodStart: "2026-01-02",
+          periodEnd: "2027-01-02",
+          amountMinor: 4800,
+          currency: "USD",
+          fromBalance: true,
+        },
+      },
+    })
+    expect(sub.status).toBe(201)
+    expect(
+      sqlite
+        .prepare(
+          "select renewal, interval_unit as u, interval_count as n from accounts where id = ?"
+        )
+        .get(opened)
+    ).toEqual({ renewal: "manual", u: "year", n: 1 })
   })
 
   it("keeps the credit to top-ups and whole", async () => {

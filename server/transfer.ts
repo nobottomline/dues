@@ -8,6 +8,7 @@ import {
   PAYMENT_STATUSES,
   RENEWAL_MODES,
   isoDate,
+  paymentRules,
 } from "../shared/domain"
 import {
   accounts,
@@ -69,10 +70,10 @@ export const LEDGER_FORMAT = "dues.ledger"
 /**
  * 2 added paybacks (money received, spread over requests); 3 added budgets
  * (settings.allowance of older documents becomes one); 4 dated a budget
- * month's start day and 5 the day it ends, which an older reader would
- * drop.
+ * month's start day and 5 the day it ends, and 6 added a top-up's credit,
+ * each of which an older reader would drop.
  */
-export const LEDGER_VERSION = 5
+export const LEDGER_VERSION = 6
 
 /**
  * Ids are kept as written; the app escapes them in URLs. Not "." or "..",
@@ -133,6 +134,7 @@ export const ledgerDocument = z.object({
     z.literal(2),
     z.literal(3),
     z.literal(4),
+    z.literal(5),
     z.literal(LEDGER_VERSION),
   ]),
   exportedAt: z.string().optional(),
@@ -1480,11 +1482,11 @@ export function importLedger(
       report.errors.push(
         `Payment ${p.id}: face value needs both amount and currency`
       )
-    if ((p.creditAmountMinor == null) !== (p.creditCurrency == null))
+    if (!paymentRules.creditComplete(p))
       report.errors.push(
         `Payment ${p.id}: the credited amount needs both amount and currency`
       )
-    if (p.creditAmountMinor != null && p.kind !== "top_up")
+    if (!paymentRules.creditOnTopUp(p))
       report.errors.push(`Payment ${p.id}: only a top-up adds credit`)
   }
 
