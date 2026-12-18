@@ -5,6 +5,7 @@
     "lib": ["ES2023"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "customConditions": ["node"],
     "types": ["node"],
     "skipLibCheck": true,
     "strict": true,
