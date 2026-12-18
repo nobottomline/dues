@@ -89,6 +89,14 @@
     "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.1.2"
   },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^14.0.9"
+    },
+    "@esbuild-kit/core-utils": {
+      "esbuild": "$esbuild"
+    }
+  },
   "description": "Self-hosted ledger for every subscription you pay for.",
   "license": "AGPL-3.0-only",
   "author": "B.I.K.S. Trading OÜ",
