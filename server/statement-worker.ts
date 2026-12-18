@@ -1,6 +1,6 @@
 import { parentPort } from "node:worker_threads"
 import { StatementError, TOO_MUCH_TO_READ } from "./importers/errors"
-import { capInflation } from "./importers/inflate-cap"
+import { BUDGET_MB, capInflation } from "./importers/inflate-cap"
 import { readPdfLines } from "./importers/pdf-text"
 
 /**
@@ -12,8 +12,8 @@ parentPort?.once(
   async (job: {
     bytes: Uint8Array
     maxPages?: number
-    /** The most the file may inflate, in bytes. */
-    inflateLimit: number
+    /** The most the file may inflate, in bytes (the budget by default). */
+    inflateLimit?: number
   }) => {
     // The first answer is the one the server takes; it ends the thread on it.
     let answered = false
@@ -22,8 +22,10 @@ parentPort?.once(
       answered = true
       parentPort!.postMessage(message)
     }
-    capInflation(job.inflateLimit, () =>
-      answer({ error: TOO_MUCH_TO_READ, statement: true })
+    const limit = job.inflateLimit
+    capInflation(
+      typeof limit === "number" && limit > 0 ? limit : BUDGET_MB * 1024 * 1024,
+      () => answer({ error: TOO_MUCH_TO_READ, statement: true })
     )
     try {
       answer({ lines: await readPdfLines(job.bytes, job.maxPages) })

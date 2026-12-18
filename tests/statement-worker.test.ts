@@ -450,6 +450,23 @@ describe("statement worker", () => {
     expect(most).toBe(1)
   })
 
+  it("caps inflation at the budget when a job names no limit", async () => {
+    const { Worker } = await import("node:worker_threads")
+    const answer = (bytes: Uint8Array) => {
+      const thread = new Worker(worker)
+      thread.postMessage({ bytes })
+      return new Promise<unknown>((resolve, reject) => {
+        thread.once("message", resolve)
+        thread.once("error", reject)
+      }).finally(() => thread.terminate())
+    }
+    expect(await answer(pdf(text(["x"])))).toEqual({ lines: ["x"] })
+    expect(await answer(inflating())).toEqual({
+      error: "The PDF has too much to read",
+      statement: true,
+    })
+  })
+
   it("calls a worker whose code cannot load a server fault, not a bad file", async () => {
     // A release missing a chunk: the worker fails as it loads, or when the
     // PDF library it imports on demand is not there.
