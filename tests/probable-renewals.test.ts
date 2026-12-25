@@ -290,6 +290,42 @@ describe("renewals nobody recorded", () => {
     expect(month()).toMatchObject({ everyday: 0, waiting: [] })
   })
 
+  it("still asks when the charge was retried after a return", async () => {
+    pay()
+    await bank(
+      ["17.12.2026", "-10500,00", "5816", RESELLER],
+      ["18.12.2026", "10500,00", "5816", `Возврат ${RESELLER}`],
+      ["18.12.2026", "-10500,00", "5816", RESELLER]
+    )
+    expect(month().waiting).toEqual([["2026-12-18", account]])
+  })
+
+  it("does not take a friend's share or another refund for its return", async () => {
+    const other = pay({
+      accountId: subscription("Atlas", { renewal: "off" }),
+      paidOn: "2026-12-01",
+    })
+    pay({
+      accountId: other.accountId,
+      kind: "refund",
+      refundOfId: other.id,
+      paidOn: "2026-12-22",
+    })
+    pay()
+    await bank(
+      ["19.12.2026", "-10500,00", "5816", RESELLER],
+      ["20.12.2026", "-21000,00", "5812", "Dinner"],
+      ["21.12.2026", "10500,00", "", "Иван П."],
+      ["22.12.2026", "10500,00", "5816", "Возврат ATLAS"]
+    )
+    const credits = spending
+      .listEntries({ from: "2026-12-20", to: "2026-12-31" })
+      .filter((e) => e.amountMinor > 0)
+      .map((e) => e.splits[0])
+    expect(credits.every((s) => s.purpose === "refund")).toBe(true)
+    expect(month().waiting).toEqual([["2026-12-19", account]])
+  })
+
   it("remembers a refund however old", async () => {
     const yearly = pay({
       paidOn: "2025-12-17",

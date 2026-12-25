@@ -76,6 +76,7 @@ import {
   RENEWAL_EARLY_DAYS,
   RENEWAL_LATE_DAYS,
   type ProbableRenewal,
+  type UnexplainedLine,
 } from "../shared/probable-renewals"
 import type { MethodKind, Payment, PaymentMethod } from "../shared/domain"
 import type { Db } from "./db/client"
@@ -256,6 +257,8 @@ export const FIRST_LEDGER_MONTH = "1900-01"
  * (three days each way), with room for a leg that gives up its partner.
  */
 const MATCH_MARGIN_DAYS = 7
+/** How long after a charge its full return is still taken for its own. */
+const RETURN_DAYS = 30
 /** Separate windows a scoped pass takes before the full pass is cheaper. */
 const MATCH_MAX_WINDOWS = 32
 /** Max fixed-point iterations or total days spanned before falling back to full match. */
@@ -5638,6 +5641,7 @@ export class SpendingStore {
             s.purpose === "spend" &&
             !s.paymentId &&
             !s.manual &&
+            (s.ruleId === null || s.ruleId === RESELLERS_RULE) &&
             s.categoryId !== null &&
             SUBSCRIPTION_LIKE.has(s.categoryId)
         )
@@ -5647,7 +5651,7 @@ export class SpendingStore {
     const reach = RENEWAL_EARLY_DAYS + RENEWAL_LATE_DAYS
     const first = addDays(from, -reach)
     const last = addDays(to, reach)
-    const lines = this.db
+    const charges = this.db
       .select({
         id: entries.id,
         accountId: entries.accountId,
@@ -5674,12 +5678,11 @@ export class SpendingStore {
           isNull(splits.paymentId),
           isNull(splits.transferGroup),
           isNull(splits.reimburseById),
-          eq(splits.amountMinor, entries.amountMinor),
-          // Returned in full: the two cancel out where they are.
-          sql`not exists (select 1 from entries back join splits returned on returned.entry_id = back.id where back.account_id = ${entries.accountId} and back.occurred_on between ${entries.occurredOn} and date(${entries.occurredOn}, '+30 days') and back.state = 'posted' and back.amount_minor = -${entries.amountMinor} and returned.purpose = 'refund')`
+          eq(splits.amountMinor, entries.amountMinor)
         )
       )
       .all()
+    const lines = this.withoutReturned(charges)
     if (lines.length === 0) return new Map()
     // Every period that ends near these lines, however long ago it was
     // paid, and what was paid since: a later period is the renewal. One
@@ -5730,6 +5733,69 @@ export class SpendingStore {
       card: (id) => cards.get(id),
       convert,
     })
+  }
+
+  /**
+   * Charges less those the bank returned in full: the two cancel out where
+   * they are. Each return answers for one charge (a retried payment leaves
+   * the attempt that went through), and one that has its own explanation,
+   * a friend's share or a recorded refund, answers for none.
+   */
+  private withoutReturned(charges: UnexplainedLine[]): UnexplainedLine[] {
+    if (charges.length === 0) return charges
+    const open = new Map<string, UnexplainedLine[]>()
+    const byDay = [...charges].sort((a, b) =>
+      a.occurredOn < b.occurredOn ? -1 : a.occurredOn > b.occurredOn ? 1 : 0
+    )
+    for (const c of byDay) {
+      const key = `${c.accountId}|${c.amountMinor}`
+      const same = open.get(key)
+      if (same) same.push(c)
+      else open.set(key, [c])
+    }
+    const credits = this.db
+      .select({
+        accountId: entries.accountId,
+        occurredOn: entries.occurredOn,
+        amountMinor: entries.amountMinor,
+        bankCategory: entries.bankCategory,
+      })
+      .from(entries)
+      .innerJoin(splits, eq(splits.entryId, entries.id))
+      .where(
+        and(
+          between(
+            entries.occurredOn,
+            byDay[0].occurredOn,
+            addDays(byDay.at(-1)!.occurredOn, RETURN_DAYS)
+          ),
+          eq(entries.state, "posted"),
+          sql`${entries.amountMinor} > 0`,
+          eq(splits.purpose, "refund"),
+          eq(splits.amountMinor, entries.amountMinor),
+          isNull(splits.shareOf),
+          isNull(splits.paymentId),
+          or(
+            isNull(splits.categoryId),
+            inArray(splits.categoryId, [...SUBSCRIPTION_LIKE])
+          )
+        )
+      )
+      .orderBy(asc(entries.occurredOn), asc(entries.id))
+      .all()
+    const returned = new Set<string>()
+    for (const credit of credits) {
+      if (labelRulesOutSubscription(credit)) continue
+      const same = open.get(`${credit.accountId}|${credit.amountMinor}`)
+      const at =
+        same?.findIndex(
+          (c) =>
+            c.occurredOn <= credit.occurredOn &&
+            diffDays(c.occurredOn, credit.occurredOn) <= RETURN_DAYS
+        ) ?? -1
+      if (at >= 0) returned.add(same!.splice(at, 1)[0].id)
+    }
+    return charges.filter((c) => !returned.has(c.id))
   }
 
   /**
