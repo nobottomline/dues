@@ -24,14 +24,17 @@ test("records a renewal straight from the bank's charge", async ({ page }) => {
     kind: "card",
     currency: "RUB",
   })
-  await post("/budgets", {
-    name: `Everyday ${stamp}`,
-    scope: "everyday",
-    currencies: ["RUB"],
-    currency: "RUB",
-    amountMinor: 2_000_000,
-    fromMonth: iso(now).slice(0, 7),
-  })
+  // One budget for each kind of charge: the renewal moves from the question
+  // to the second, whatever budgets other tests left in the ledger.
+  for (const scope of ["everyday", "subscriptions"])
+    await post("/budgets", {
+      name: `${scope} ${stamp}`,
+      scope,
+      currencies: ["RUB"],
+      currency: "RUB",
+      amountMinor: 2_000_000,
+      fromMonth: iso(now).slice(0, 7),
+    })
   // Ran out today.
   await post("/payments/compose", {
     service: { name: `Studio ${stamp}` },
