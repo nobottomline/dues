@@ -136,6 +136,7 @@ export type RenewalCharge = {
   day: string
   amountMinor: number
   currency: string
+  /** The card to record it with, when it is known to fit the charge. */
   methodId: string | null
   /** The price fits the last plan; otherwise the owner picks the plan. */
   samePlan: boolean
@@ -164,7 +165,8 @@ export function chargedRenewalPrefill(
     faceAmountMinor: null,
     faceCurrency: null,
     fromBalance: false,
-    methodId: charge.methodId ?? prefill.methodId,
+    // Another card would be refused, or keep the line from matching.
+    methodId: charge.methodId,
   }
 }
 

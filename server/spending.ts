@@ -52,6 +52,7 @@ import {
   categoryFromBankOnly,
   LABEL_FITS_SUBSCRIPTION,
   labelRulesOutSubscription,
+  RESELLERS_RULE,
   vagueService,
   cleanDescription,
   ruleRuns,
@@ -4234,7 +4235,10 @@ export class SpendingStore {
           r.payment.status === "paid" &&
           !r.payment.duplicateOfId &&
           !r.payment.fromBalance &&
-          paymentFitsLine(r.payment, r.entry) !== "amount"
+          // A guess on the price, or a line that took the payment only
+          // because no other charge of that amount was there yet.
+          (paymentFitsLine(r.payment, r.entry) !== "amount" ||
+            vagueService({ ...r.split, categoryId: "cat-services" }, r.entry))
       )
       .map(({ split, entry, payment: p }) => ({
         id: p.id,
@@ -4360,12 +4364,9 @@ export class SpendingStore {
       merchantMinor: r.entry.merchantMinor,
       merchantCurrency: r.entry.merchantCurrency,
       methodId: r.entry.methodId,
-      weak: weak(r) || vagueService(r.split, r.entry),
+      weak: weak(r),
+      vague: vagueService(r.split, r.entry),
     })
-    const vague = (splitId: string) => {
-      const row = bySplit.get(splitId)
-      return !!row && vagueService(row.split, row.entry)
-    }
     const bySplit = new Map(open.map((r) => [r.split.id, r]))
     const byPayment = new Map(ledgerPayments.map((p) => [p.id, p]))
     const cardCurrency = new Map(
@@ -4386,6 +4387,7 @@ export class SpendingStore {
       const by = paymentFitsLine(p, matchedLine)
       if (!by) return false
       for (const other of rivalLines) {
+        if (other.vague && !matchedLine.vague) continue
         if (
           Math.abs(diffDays(p.paidOn, other.occurredOn)) > PAYMENT_WINDOW_DAYS
         )
@@ -4444,7 +4446,6 @@ export class SpendingStore {
           paymentId,
           matchDoubt:
             doubtful ||
-            vague(splitId) ||
             hasBorderRival(paymentId, chargeById.get(splitId)!, chargeRivals) ||
             toSettle(splitId, paymentId),
           updatedAt: now(),
@@ -4487,7 +4488,6 @@ export class SpendingStore {
           paymentId,
           matchDoubt:
             doubtful ||
-            vague(splitId) ||
             hasBorderRival(paymentId, creditById.get(splitId)!, creditRivals) ||
             toSettle(splitId, paymentId),
           updatedAt: now(),
@@ -5627,14 +5627,30 @@ export class SpendingStore {
   private probableRenewals(
     from: IsoDate,
     to: IsoDate,
+    read: Entry[],
     convert: Convert
   ): Map<string, ProbableRenewal> {
+    // Most months have no such line: nothing more to read then.
+    if (
+      !read.some((e) =>
+        e.splits.some(
+          (s) =>
+            s.purpose === "spend" &&
+            !s.paymentId &&
+            !s.manual &&
+            s.categoryId !== null &&
+            SUBSCRIPTION_LIKE.has(s.categoryId)
+        )
+      )
+    )
+      return new Map()
     const reach = RENEWAL_EARLY_DAYS + RENEWAL_LATE_DAYS
     const first = addDays(from, -reach)
     const last = addDays(to, reach)
     const lines = this.db
       .select({
         id: entries.id,
+        accountId: entries.accountId,
         occurredOn: entries.occurredOn,
         amountMinor: sql<number>`-${entries.amountMinor}`,
         currency: entries.currency,
@@ -5651,13 +5667,16 @@ export class SpendingStore {
           eq(entries.offBudget, false),
           eq(splits.purpose, "spend"),
           inArray(splits.categoryId, [...SUBSCRIPTION_LIKE]),
-          // A rule knows the merchant, the owner knows the line.
-          isNull(splits.ruleId),
+          // A rule knows the merchant and the owner knows the line; the
+          // built-in one for resellers only knows that it sells anything.
+          or(isNull(splits.ruleId), eq(splits.ruleId, RESELLERS_RULE)),
           eq(splits.manual, false),
           isNull(splits.paymentId),
           isNull(splits.transferGroup),
           isNull(splits.reimburseById),
-          eq(splits.amountMinor, entries.amountMinor)
+          eq(splits.amountMinor, entries.amountMinor),
+          // Returned in full: the two cancel out where they are.
+          sql`not exists (select 1 from entries back join splits returned on returned.entry_id = back.id where back.account_id = ${entries.accountId} and back.occurred_on between ${entries.occurredOn} and date(${entries.occurredOn}, '+30 days') and back.state = 'posted' and back.amount_minor = -${entries.amountMinor} and returned.purpose = 'refund')`
         )
       )
       .all()
@@ -5667,33 +5686,48 @@ export class SpendingStore {
     // without dates of its own lasts its account's interval.
     const periodsFrom = addDays(first, -reach)
     const accounts = this.ledger.listAccounts()
+    const days = { day: 1, week: 7, month: 31, year: 366 }
     const longest = Math.max(
       0,
-      ...accounts.map(
-        (a) => a.intervalCount * (a.intervalUnit === "year" ? 366 : 31)
-      )
+      ...accounts.map((a) => a.intervalCount * days[a.intervalUnit])
     )
-    const ledgerPayments = this.db
+    const periods = this.db
       .select()
       .from(payments)
       .where(
         and(
-          inArray(payments.kind, ["subscription", "refund"]),
+          eq(payments.kind, "subscription"),
+          eq(payments.status, "paid"),
+          isNull(payments.duplicateOfId),
+          lte(payments.paidOn, addDays(last, reach)),
           or(
             gte(payments.periodEnd, periodsFrom),
-            gte(payments.paidOn, addDays(periodsFrom, -longest))
+            gte(
+              sql`coalesce(${payments.periodStart}, ${payments.paidOn})`,
+              addDays(periodsFrom, -longest)
+            )
           )
         )
       )
       .all() as Payment[]
-    const cards = new Map(
-      this.ledger.listMethods().map((m) => [m.id, m.currency])
-    )
+    if (periods.length === 0) return new Map()
+    // However long ago they were made.
+    const refunds = this.db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          eq(payments.kind, "refund"),
+          sql`${payments.refundOfId} is not null`
+        )
+      )
+      .all() as Payment[]
+    const cards = new Map(this.ledger.listMethods().map((m) => [m.id, m]))
     return probableRenewals({
       lines,
       accounts,
-      payments: ledgerPayments,
-      cardCurrency: (id) => cards.get(id) ?? null,
+      payments: [...periods, ...refunds],
+      card: (id) => cards.get(id),
       convert,
     })
   }
@@ -5827,7 +5861,7 @@ export class SpendingStore {
       line: (paymentId) => paymentLines.get(paymentId) ?? null,
       bill: (splitId) => billsBySplit.get(splitId) ?? null,
       renewals: budgets.length
-        ? this.probableRenewals(from, to, convert)
+        ? this.probableRenewals(from, to, lines, convert)
         : undefined,
       convert,
     })

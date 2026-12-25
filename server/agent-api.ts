@@ -325,7 +325,7 @@ export const OPERATIONS: readonly Operation[] = [
     tag: "Spending",
     summary: "Spending totals for a period",
     description:
-      "Everyday spending, subscriptions, income, transfers and money paid back for a month, its year or all time, by category and by month. Transfers between own accounts never count as spending. `budgets.outside` lists the month's charges no budget counts; one with `renews` looks like a renewal of that account nobody recorded: once the owner confirms it, record the payment at the line's day and amount and it is matched, or give the line a budget with assign_operation_budget.",
+      "Everyday spending, subscriptions, income, transfers and money paid back for a month, its year or all time, by category and by month. Transfers between own accounts never count as spending. `budgets.outside` lists the month's charges no budget counts; one with `renews` looks like a renewal of that account nobody recorded: once the owner confirms it, record the payment on the line's day in its amount and currency, with `methodId` as `renews` gives it (null included), and the two are matched. If it is an ordinary purchase, say so with classify_operation.",
     query: spendingQuery,
   },
   {
@@ -438,7 +438,7 @@ export const OPERATIONS: readonly Operation[] = [
     tag: "Spending",
     summary: "Guessed links between charges and payments",
     description:
-      "Statement charges linked to a subscription payment by a guess (several candidates fit). Confirm, link to another payment, or unlink.",
+      "Statement charges linked to a subscription payment by a guess (several candidates fit, or the line says nothing about what it paid for). Confirm, link to another payment, or unlink.",
   },
   {
     id: "resolve_match_review",

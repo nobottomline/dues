@@ -63,7 +63,7 @@ test("records a renewal straight from the bank's charge", async ({ page }) => {
   await page.getByRole("button", { name: /counts? toward no budget/ }).click()
   const row = page
     .getByRole("listitem")
-    .filter({ hasText: `Looks like a Studio ${stamp} renewal` })
+    .filter({ hasText: `Looks like a renewal of Studio ${stamp}` })
   await expect(row).toContainText(`RESELLER ${stamp}`)
   await expect(row.getByRole("combobox")).toContainText("no budget")
 
@@ -74,7 +74,9 @@ test("records a renewal straight from the bank's charge", async ({ page }) => {
   await expect(dialog).toBeHidden()
 
   // Matched to the bank's line: nothing is left to place.
-  await expect(page.getByText(`Looks like a Studio ${stamp}`)).toHaveCount(0)
+  await expect(
+    page.getByText(`Looks like a renewal of Studio ${stamp}`)
+  ).toHaveCount(0)
   const view = (await (await page.request.get("/api/v1/spending")).json()) as {
     budgets: { outside: { title: string }[] }
   }

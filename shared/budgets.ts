@@ -760,7 +760,8 @@ export function budgetWindow(
  * about the refund itself, and counts in that budget's period of its own
  * day, if the budget runs then. A refund of nothing known counts only where
  * it is assigned. A line that looks like a renewal nobody recorded counts
- * nowhere until the owner records it or picks a budget.
+ * nowhere until the owner records it or picks a budget, unless one budget
+ * takes it either way.
  */
 export function budgetMonth(input: {
   month: string
@@ -916,6 +917,16 @@ export function budgetMonth(input: {
     }
   }
 
+  /** One budget takes everyday spending and subscriptions alike. */
+  const sameBudgetEitherWay = (charge: Charge) => {
+    const everyday = autoBudget(budgets, charge, lookup)
+    return (
+      everyday !== null &&
+      everyday ===
+        autoBudget(budgets, { ...charge, kind: "subscription" }, lookup)
+    )
+  }
+
   const count = (
     charge: Charge,
     money: { amountMinor: number; currency: CurrencyCode; day: IsoDate },
@@ -928,7 +939,10 @@ export function budgetMonth(input: {
     // The month's own charges are listed; the rest only add to a period.
     const own = monthKey(money.day) === month
     const r: Resolution =
-      renews && !explicit(charge.decision) && !charge.decision.reimburseById
+      renews &&
+      !explicit(charge.decision) &&
+      !charge.decision.reimburseById &&
+      !sameBudgetEitherWay(charge)
         ? { status: "outside" }
         : resolveCharge(budgets, charge, lookup)
     if (r.status === "leftOut") return void (own && (leftOut += 1))
@@ -1077,7 +1091,13 @@ export function budgetMonth(input: {
     )
   }
 
-  outside.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
+  // Probable renewals first: they have an answer ready, and a long list is
+  // cut short on the page.
+  outside.sort(
+    (a, b) =>
+      Number(b.renews !== null) - Number(a.renews !== null) ||
+      (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)
+  )
   return {
     month,
     usage: [...usage.values()],

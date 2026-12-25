@@ -431,7 +431,7 @@ function Outside({
                     <Money minor={item.amountMinor} currency={item.currency} />
                   </span>
                   {service && (
-                    <span className="block text-[12px] text-foreground">
+                    <span className="block text-[12px] break-words text-foreground">
                       {t("budget.maybeRenewal", { service })}
                     </span>
                   )}
@@ -456,7 +456,7 @@ function Outside({
                     )}
                     <BudgetSelect
                       size="sm"
-                      className="max-w-full min-w-0 flex-1 basis-48"
+                      className="w-48 max-w-full"
                       value={{ budgetId: item.budgetId, offBudget: false }}
                       charge={{
                         day: item.day,

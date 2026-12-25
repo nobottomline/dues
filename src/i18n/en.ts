@@ -120,7 +120,7 @@ export const en = {
     "{count, plural, one {# charge has} other {# charges have}} no exchange rate yet",
   "budget.outside":
     "{count, plural, one {# charge counts toward no budget} other {# charges count toward no budget}}",
-  "budget.maybeRenewal": "Looks like a {service} renewal",
+  "budget.maybeRenewal": "Looks like a renewal of {service}",
   "budget.untitled": "Untitled",
   "budget.field": "Budget",
   "budget.auto": "Auto",

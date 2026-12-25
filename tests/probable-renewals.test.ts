@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   accountInput,
@@ -11,7 +12,8 @@ import {
   moneyAccountInput,
   ruleInput,
 } from "../shared/spending"
-import { createDb, runMigrations } from "../server/db/client"
+import { createDb, runMigrations, type Db } from "../server/db/client"
+import { budgets, paymentMethods } from "../server/db/schema"
 import { SpendingStore } from "../server/spending"
 import { Store } from "../server/store"
 
@@ -24,6 +26,7 @@ const convert = (amount: number, from: string, to: string) => {
 }
 
 describe("renewals nobody recorded", () => {
+  let db: Db
   let store: Store
   let spending: SpendingStore
   let card: string
@@ -35,7 +38,7 @@ describe("renewals nobody recorded", () => {
       now: new Date("2026-12-25T09:00:00Z"),
       toFake: ["Date"],
     })
-    const { db } = createDb(":memory:")
+    db = createDb(":memory:").db
     runMigrations(db, "drizzle")
     store = new Store(db)
     spending = new SpendingStore(db, store)
@@ -238,16 +241,138 @@ describe("renewals nobody recorded", () => {
     expect(month("2026-12").waiting).toEqual([["2026-12-02", account]])
   })
 
-  it("matches an exact payment to a line filed under miscellaneous services", async () => {
+  it("knows a reseller sells anything, whatever rule names it", async () => {
+    pay()
     await bank(
-      ["12.12.2026", "-165,58", "7299", "PROXY HOUSE"],
-      ["12.12.2026", "-80,00", "7299", "Dry cleaner"]
+      ["19.12.2026", "-10500,00", "5816", 'НКО "МОНЕТА" (ООО)'],
+      ["19.12.2026", "-10400,00", "7372", "Timeweb"]
     )
-    pay({ paidOn: "2026-12-12", amountMinor: 16558 })
-    pay({ paidOn: "2026-12-12", amountMinor: 8100 })
-    spending.relinkPayments(["2026-12-12"])
-    // Counted once, and the owner is asked whether the two are one.
-    expect(month()).toMatchObject({ everyday: 8000, subscriptions: 24658 })
-    expect(spending.reviewCount()).toBe(1)
+    expect(month()).toMatchObject({
+      everyday: 1040000,
+      waiting: [["2026-12-19", account]],
+    })
+  })
+
+  it("asks about the seat nobody renewed", async () => {
+    pay({ periodStart: "2026-11-17", periodEnd: "2026-12-17" })
+    pay({
+      paidOn: "2026-11-19",
+      periodStart: "2026-11-19",
+      periodEnd: "2026-12-19",
+    })
+    pay({
+      paidOn: "2026-12-17",
+      periodStart: "2026-12-17",
+      periodEnd: "2027-01-17",
+    })
+    await bank(
+      ["17.12.2026", "-10500,00", "5816", RESELLER],
+      ["19.12.2026", "-10500,00", "5816", "Another reseller"]
+    )
+    expect(month().waiting).toEqual([["2026-12-19", account]])
+  })
+
+  it("still asks when the renewal is only pending, not for a pending one", async () => {
+    const first = pay()
+    await bank(["19.12.2026", "-10500,00", "5816", RESELLER])
+    pay({ paidOn: "2026-12-17", status: "pending" })
+    expect(month().waiting).toEqual([["2026-12-19", account]])
+    store.updatePayment(first.id, { status: "pending" })
+    expect(month().waiting).toEqual([])
+  })
+
+  it("leaves a charge that came back beside its refund", async () => {
+    pay()
+    await bank(
+      ["19.12.2026", "-10500,00", "5816", RESELLER],
+      ["21.12.2026", "10500,00", "5816", `Возврат ${RESELLER}`]
+    )
+    expect(month()).toMatchObject({ everyday: 0, waiting: [] })
+  })
+
+  it("remembers a refund however old", async () => {
+    const yearly = pay({
+      paidOn: "2025-12-17",
+      periodStart: "2025-12-17",
+      periodEnd: "2026-12-17",
+    })
+    await bank(["19.12.2026", "-10500,00", "5816", RESELLER])
+    expect(month().waiting).toHaveLength(1)
+    pay({ kind: "refund", refundOfId: yearly.id, paidOn: "2025-12-20" })
+    expect(month().waiting).toEqual([])
+  })
+
+  it("offers the last card only when it draws on the line's account", async () => {
+    const elsewhere = spending.createAccount(
+      moneyAccountInput.parse({ name: "Other bank", currency: "RUB" })
+    ).id
+    const method = (label: string, accountId: string) => {
+      const { id } = store.createMethod(
+        methodInput.parse({ label, kind: "card", currency: "RUB" })
+      )
+      db.update(paymentMethods)
+        .set({ accountId })
+        .where(eq(paymentMethods.id, id))
+        .run()
+      return id
+    }
+    const last = pay({ methodId: method("There", elsewhere) })
+    await bank(["19.12.2026", "-10500,00", "5816", RESELLER])
+    expect(month().outside[0].renews?.methodId).toBeNull()
+    const here = method("Here", card)
+    store.updatePayment(last.id, { methodId: here })
+    expect(month().outside[0].renews?.methodId).toBe(here)
+  })
+
+  it("counts it at once where one budget takes everything", async () => {
+    db.delete(budgets).run()
+    store.createBudget(
+      budgetInput.parse({
+        scope: "all",
+        currency: "RUB",
+        amountMinor: 4000000,
+        fromMonth: "2026-12",
+      })
+    )
+    pay()
+    await bank(["19.12.2026", "-10500,00", "5816", RESELLER])
+    const m = spending.budgetMonth("2026-12", "2026-12-25", convert)
+    expect(m.usage.map((u) => u.spentMinor)).toEqual([1050000])
+    expect(m.outside).toEqual([])
+  })
+
+  describe("a line filed under miscellaneous services", () => {
+    const linkOf = (description: string) =>
+      spending
+        .listEntries({ from: "2026-12-01", to: "2026-12-31" })
+        .find((e) => e.description === description)!.splits[0].paymentId
+
+    it("takes an exact payment, as a guess", async () => {
+      await bank(
+        ["12.12.2026", "-165,58", "7299", "PROXY HOUSE"],
+        ["12.12.2026", "-80,00", "7299", "Dry cleaner"]
+      )
+      pay({ paidOn: "2026-12-12", amountMinor: 16558 })
+      pay({ paidOn: "2026-12-12", amountMinor: 8100 })
+      spending.relinkPayments(["2026-12-12"])
+      // Counted once, and the owner is asked whether the two are one.
+      expect(month()).toMatchObject({ everyday: 8000, subscriptions: 24658 })
+      expect(spending.reviewCount()).toBe(1)
+    })
+
+    it("never takes a payment from a digital charge, whichever came first", async () => {
+      const p = pay({ paidOn: "2026-12-12", amountMinor: 100000 })
+      await bank(["11.12.2026", "-1000,00", "7299", "Dry cleaner"])
+      expect(linkOf("Dry cleaner")).toBe(p.id)
+      await bank(["12.12.2026", "-1000,00", "5816", RESELLER])
+      expect(linkOf(RESELLER)).toBe(p.id)
+      expect(linkOf("Dry cleaner")).toBeNull()
+      expect(spending.reviewCount()).toBe(0)
+      expect(month()).toMatchObject({ everyday: 100000, subscriptions: 100000 })
+      // The full pass agrees with the scoped one.
+      spending.match()
+      expect(linkOf(RESELLER)).toBe(p.id)
+      expect(spending.reviewCount()).toBe(0)
+    })
   })
 })

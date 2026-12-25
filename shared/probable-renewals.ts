@@ -1,7 +1,12 @@
-import { addDays, addInterval, diffDays, type IsoDate } from "./dates"
+import {
+  buildLedger,
+  fullyRefundedIds,
+  renewalSuccessors,
+  type LedgerRow,
+} from "./analytics"
+import { addDays, diffDays, type IsoDate } from "./dates"
 import type { Account, Payment } from "./domain"
 import type { CurrencyCode } from "./money"
-import { fullyRefundedIds } from "./analytics"
 
 /**
  * Statement lines that look like a renewal nobody recorded.
@@ -30,6 +35,8 @@ const SAME_PLAN_FACTOR = 1.25
 /** A digital charge no payment, rule or decision of the owner explains. */
 export type UnexplainedLine = {
   id: string
+  /** The money account it left. */
+  accountId: string
   occurredOn: IsoDate
   /** Money spent, positive. */
   amountMinor: number
@@ -41,24 +48,23 @@ export type ProbableRenewal = {
   accountId: string
   /** The period it would renew. */
   paymentId: string
-  /** The card the bank names on the line. */
+  /**
+   * The card to record it with: the one the bank names on the line, else
+   * the last one when it draws on the line's account. Null when unknown.
+   */
   methodId: string | null
   /** Whether the price is close enough to the last one for the same plan. */
   samePlan: boolean
 }
 
-type RenewalAccount = Pick<
-  Account,
-  "id" | "intervalUnit" | "intervalCount" | "renewal" | "banned" | "archivedAt"
->
+type Card = { currency: CurrencyCode | null; accountId: string | null }
 
 export function probableRenewals(input: {
   lines: UnexplainedLine[]
-  accounts: Iterable<RenewalAccount>
-  /** Subscription payments and refunds; others are ignored. */
+  accounts: Account[]
+  /** Subscription payments and their refunds; others are ignored. */
   payments: Payment[]
-  /** The currency a card is charged in, when known. */
-  cardCurrency: (methodId: string) => CurrencyCode | null
+  card: (methodId: string) => Card | undefined
   convert: (
     amountMinor: number,
     from: CurrencyCode,
@@ -68,94 +74,123 @@ export function probableRenewals(input: {
 }): Map<string, ProbableRenewal> {
   const found = new Map<string, ProbableRenewal>()
   if (input.lines.length === 0) return found
-  const accounts = new Map<string, RenewalAccount>()
-  for (const a of input.accounts)
-    if (a.renewal !== "off" && !a.banned && !a.archivedAt) accounts.set(a.id, a)
+  const accounts = new Map(
+    input.accounts
+      .filter((a) => a.renewal !== "off" && !a.banned && !a.archivedAt)
+      .map((a) => [a.id, a])
+  )
   const refunded = fullyRefundedIds(input.payments)
-  const periods = new Map<string, { payment: Payment; end: IsoDate }[]>()
-  for (const p of input.payments) {
-    const account = accounts.get(p.accountId)
+  const periods = new Map<string, LedgerRow[]>()
+  for (const row of buildLedger(input.payments, accounts, () => null)) {
     if (
-      !account ||
-      p.kind !== "subscription" ||
-      (p.status !== "paid" && p.status !== "pending") ||
-      p.duplicateOfId ||
-      refunded.has(p.id)
+      !row.inEffect ||
+      row.kind !== "subscription" ||
+      !row.coverStart ||
+      !row.coverEnd ||
+      row.coverEnd <= row.coverStart ||
+      refunded.has(row.id)
     )
       continue
-    const end =
-      p.periodEnd ??
-      addInterval(
-        p.periodStart ?? p.paidOn,
-        account.intervalUnit,
-        account.intervalCount
-      )
-    const own = periods.get(p.accountId)
-    if (own) own.push({ payment: p, end })
-    else periods.set(p.accountId, [{ payment: p, end }])
+    const own = periods.get(row.accountId)
+    if (own) own.push(row)
+    else periods.set(row.accountId, [row])
   }
 
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  const lines = [...input.lines].sort((a, b) =>
+    compare(a.occurredOn, b.occurredOn)
+  )
+  /** The first line on or after a day. */
+  const firstFrom = (day: IsoDate) => {
+    let lo = 0
+    let hi = lines.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (lines[mid].occurredOn < day) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
   const pairs: {
     line: UnexplainedLine
-    payment: Payment
-    /** How far the price is from the last one, 0 for the same. */
+    period: LedgerRow
+    /** How many times dearer or cheaper than the last price, from 1. */
     price: number
     days: number
   }[] = []
-  for (const own of periods.values())
-    for (const { payment, end } of own) {
+  for (const own of periods.values()) {
+    own.sort(
+      (a, b) =>
+        compare(a.coverStart!, b.coverStart!) ||
+        compare(a.paidOn, b.paidOn) ||
+        compare(a.id, b.id)
+    )
+    // Each recorded renewal answers for one period: of two seats, the one
+    // nobody renewed is still asked about.
+    const renewed = renewalSuccessors(own, RENEWAL_LATE_DAYS)
+    for (const period of own) {
       // Renewed from the service's balance, or free: no card is charged.
-      if (payment.fromBalance || payment.amountMinor <= 0) continue
-      const until = addDays(end, RENEWAL_LATE_DAYS)
-      // A later period paid in time is the renewal, recorded.
-      if (
-        own.some(
-          (o) =>
-            o.payment !== payment && o.end > end && o.payment.paidOn <= until
-        )
-      )
+      if (renewed.has(period) || period.fromBalance || period.amountMinor <= 0)
         continue
-      const card = payment.methodId
-        ? input.cardCurrency(payment.methodId)
-        : null
-      for (const line of input.lines) {
-        const days = diffDays(end, line.occurredOn)
-        if (days < -RENEWAL_EARLY_DAYS || days > RENEWAL_LATE_DAYS) continue
+      const end = period.coverEnd!
+      // A week-long pass is not renewed the day after it was bought.
+      const early = Math.min(
+        RENEWAL_EARLY_DAYS,
+        Math.floor(diffDays(period.coverStart!, end) / 2)
+      )
+      const until = addDays(end, RENEWAL_LATE_DAYS)
+      const card = period.methodId ? input.card(period.methodId) : undefined
+      for (
+        let i = firstFrom(addDays(end, -early));
+        i < lines.length && lines[i].occurredOn <= until;
+        i++
+      ) {
+        const line = lines[i]
         // The charge that bought this very period.
-        if (line.occurredOn <= payment.paidOn) continue
+        if (line.occurredOn <= period.paidOn) continue
         // Its card draws on money in another currency.
-        if (card && card !== line.currency) continue
+        if (card?.currency && card.currency !== line.currency) continue
         const last = input.convert(
-          payment.amountMinor,
-          payment.currency,
+          period.amountMinor,
+          period.currency,
           line.currency,
           line.occurredOn
         )
-        if (!last || last <= 0) continue
-        const price = Math.abs(Math.log(line.amountMinor / last))
-        if (price > Math.log(RENEWAL_PRICE_FACTOR)) continue
-        pairs.push({ line, payment, price, days: Math.abs(days) })
+        if (!last || last <= 0 || line.amountMinor <= 0) continue
+        const price = Math.max(line.amountMinor / last, last / line.amountMinor)
+        if (price > RENEWAL_PRICE_FACTOR) continue
+        pairs.push({
+          line,
+          period,
+          price,
+          days: Math.abs(diffDays(end, line.occurredOn)),
+        })
       }
     }
+  }
 
   // One charge renews one period, the closest price first.
-  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   pairs.sort(
     (a, b) =>
       a.price - b.price ||
       a.days - b.days ||
       compare(a.line.id, b.line.id) ||
-      compare(a.payment.id, b.payment.id)
+      compare(a.period.id, b.period.id)
   )
   const taken = new Set<string>()
-  for (const { line, payment, price } of pairs) {
-    if (found.has(line.id) || taken.has(payment.id)) continue
-    taken.add(payment.id)
+  for (const { line, period, price } of pairs) {
+    if (found.has(line.id) || taken.has(period.id)) continue
+    taken.add(period.id)
+    const usual = period.methodId
     found.set(line.id, {
-      accountId: payment.accountId,
-      paymentId: payment.id,
-      methodId: line.methodId,
-      samePlan: price <= Math.log(SAME_PLAN_FACTOR),
+      accountId: period.accountId,
+      paymentId: period.id,
+      methodId:
+        line.methodId ??
+        (usual && input.card(usual)?.accountId === line.accountId
+          ? usual
+          : null),
+      samePlan: price <= SAME_PLAN_FACTOR,
     })
   }
   return found

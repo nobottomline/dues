@@ -199,9 +199,10 @@ MoneyAccount 1──* Entry 1──* Split ──? Payment      (a bank charge t
   - bank charges link to subscription payments within three days, one to
     one, only for digital or unexplained lines, so a charge is counted
     once. A line filed under services by the "miscellaneous" code alone
-    (7299, where payment processors put what fits nowhere) takes a payment
-    of exactly its amount too, as a guess for the owner. Three passes, each
-    only over what the previous left:
+    (7299, where payment processors put what fits nowhere) may take a
+    payment of exactly its amount that no other line wants, always as a
+    guess, and gives it back when a digital charge of that amount arrives.
+    Three passes, each only over what the previous left:
     1. the exact charge: the same money in the account's currency;
     2. the merchant's amount a payment was written in (an older record, or
        a payment made without a card);
@@ -1835,16 +1836,20 @@ of every month that only wanted an end.
 - _Unrecorded renewals._ A statement line becomes a subscription charge by
   matching a payment, so a renewal nobody recorded has nothing to match,
   and its "digital goods" label would count it as everyday spending. A
-  digital line that no rule, payment or decision explains, charged from a
+  digital line that no payment, decision or rule naming its merchant
+  explains (the built-in rule for resellers names none), charged from a
   week before to two weeks after a subscription ran out, at between half
   and twice its last price (converted at the day's rate), waits for the
   owner under "counts toward no budget" with the subscription it may renew
-  (`shared/probable-renewals.ts`). It stays a guess: nothing is recorded,
-  the line's purpose and the month's totals do not change, and picking a
-  budget or classifying the line settles it. Recording the renewal matches
-  the line as usual. Rejected: recording the payment automatically (the
-  plan and period would be invented), and holding back every large digital
-  charge (most are simply purchases).
+  (`shared/probable-renewals.ts`). Recorded renewals are paired with the
+  periods they continue as everywhere else (`renewalSuccessors`), so one
+  seat's renewal does not answer for another's. A charge that came back in
+  full, and one a single budget takes either way, count where they are. It
+  stays a guess: nothing is recorded, the line's purpose and the month's
+  totals do not change, and picking a budget or classifying the line
+  settles it. Rejected: recording the payment automatically (the plan and
+  period would be invented), and holding back every large digital charge
+  (most are simply purchases).
 - _Stops._ A stop ends a month's period where that period begins, whatever
   day is asked for, writes that day down so later edits leave it alone, and
   is refused for a period that has begun (the app offers the next month).
