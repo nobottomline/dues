@@ -237,4 +237,17 @@ describe("renewals nobody recorded", () => {
     expect(month("2026-11")).toMatchObject({ everyday: 1500000, waiting: [] })
     expect(month("2026-12").waiting).toEqual([["2026-12-02", account]])
   })
+
+  it("matches an exact payment to a line filed under miscellaneous services", async () => {
+    await bank(
+      ["12.12.2026", "-165,58", "7299", "PROXY HOUSE"],
+      ["12.12.2026", "-80,00", "7299", "Dry cleaner"]
+    )
+    pay({ paidOn: "2026-12-12", amountMinor: 16558 })
+    pay({ paidOn: "2026-12-12", amountMinor: 8100 })
+    spending.relinkPayments(["2026-12-12"])
+    // Counted once, and the owner is asked whether the two are one.
+    expect(month()).toMatchObject({ everyday: 8000, subscriptions: 24658 })
+    expect(spending.reviewCount()).toBe(1)
+  })
 })

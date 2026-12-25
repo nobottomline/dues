@@ -1448,6 +1448,26 @@ export const SUBSCRIPTION_LIKE = DIGITAL
  */
 export const LABEL_FITS_SUBSCRIPTION = new Set(["cat-fun", "cat-education"])
 
+/** "Miscellaneous services", where processors file what fits nowhere. */
+const MISC_SERVICES_MCC = "7299"
+
+/**
+ * Whether a line is filed under services by nothing but that code. It says
+ * so little that a payment of exactly the line's amount may explain it,
+ * though only as a guess for the owner to confirm.
+ */
+export function vagueService(
+  split: { manual: boolean; categoryId: string | null; ruleId: string | null },
+  entry: { description: string; mcc: string | null }
+): boolean {
+  return (
+    !split.manual &&
+    !split.ruleId &&
+    split.categoryId === "cat-services" &&
+    effectiveMcc(entry) === MISC_SERVICES_MCC
+  )
+}
+
 /**
  * Whether the bank's label names a purchase that cannot be a subscription
  * charge ("Супермаркеты"), whatever the sign: a refund of groceries is no

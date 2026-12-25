@@ -52,6 +52,7 @@ import {
   categoryFromBankOnly,
   LABEL_FITS_SUBSCRIPTION,
   labelRulesOutSubscription,
+  vagueService,
   cleanDescription,
   ruleRuns,
   type Category,
@@ -4315,6 +4316,8 @@ export class SpendingStore {
     )
     // Only digital purchases, unexplained lines, or lines a rule called a
     // subscription can be one: a grocery bill of the same amount cannot.
+    // One filed under a code that says nothing takes a payment of exactly
+    // its amount, as a guess.
     // A line held only by a guess on the price gives way to a payment of
     // exactly its amount (the owner's own links never do).
     const allRows = rivals.length ? [...open, ...rivals] : open
@@ -4346,7 +4349,8 @@ export class SpendingStore {
               // A label alone that fits a subscription (cinema, courses)
               // does not rule one out; a groceries label does.
               (LABEL_FITS_SUBSCRIPTION.has(r.split.categoryId) &&
-                bankOnly(r)))))
+                bankOnly(r)) ||
+              vagueService(r.split, r.entry))))
     const line = (r: MatchRow) => ({
       id: r.split.id,
       accountId: r.entry.accountId,
@@ -4356,8 +4360,12 @@ export class SpendingStore {
       merchantMinor: r.entry.merchantMinor,
       merchantCurrency: r.entry.merchantCurrency,
       methodId: r.entry.methodId,
-      weak: weak(r),
+      weak: weak(r) || vagueService(r.split, r.entry),
     })
+    const vague = (splitId: string) => {
+      const row = bySplit.get(splitId)
+      return !!row && vagueService(row.split, row.entry)
+    }
     const bySplit = new Map(open.map((r) => [r.split.id, r]))
     const byPayment = new Map(ledgerPayments.map((p) => [p.id, p]))
     const cardCurrency = new Map(
@@ -4436,6 +4444,7 @@ export class SpendingStore {
           paymentId,
           matchDoubt:
             doubtful ||
+            vague(splitId) ||
             hasBorderRival(paymentId, chargeById.get(splitId)!, chargeRivals) ||
             toSettle(splitId, paymentId),
           updatedAt: now(),
@@ -4478,6 +4487,7 @@ export class SpendingStore {
           paymentId,
           matchDoubt:
             doubtful ||
+            vague(splitId) ||
             hasBorderRival(paymentId, creditById.get(splitId)!, creditRivals) ||
             toSettle(splitId, paymentId),
           updatedAt: now(),

@@ -198,7 +198,9 @@ MoneyAccount 1──* Entry 1──* Split ──? Payment      (a bank charge t
     run;
   - bank charges link to subscription payments within three days, one to
     one, only for digital or unexplained lines, so a charge is counted
-    once. Three passes, each
+    once. A line filed under services by the "miscellaneous" code alone
+    (7299, where payment processors put what fits nowhere) takes a payment
+    of exactly its amount too, as a guess for the owner. Three passes, each
     only over what the previous left:
     1. the exact charge: the same money in the account's currency;
     2. the merchant's amount a payment was written in (an older record, or
