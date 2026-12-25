@@ -115,6 +115,7 @@ const messages: Messages = {
     "{count, plural, other {#件の引き落としに}}まだ為替レートがありません",
   "budget.outside":
     "{count, plural, other {#件の引き落としが}}どの予算にも入っていません",
+  "budget.maybeRenewal": "{service} の更新のようです",
   "budget.untitled": "無題",
   "budget.field": "予算",
   "budget.auto": "自動",

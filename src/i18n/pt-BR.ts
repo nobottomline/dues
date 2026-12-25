@@ -122,6 +122,7 @@ const messages: Messages = {
     "{count, plural, one {# cobrança ainda não tem} many {# cobranças ainda não têm} other {# cobranças ainda não têm}} taxa de câmbio",
   "budget.outside":
     "{count, plural, one {# cobrança não entra} many {# cobranças não entram} other {# cobranças não entram}} em nenhum orçamento",
+  "budget.maybeRenewal": "Parece uma renovação de {service}",
   "budget.untitled": "Sem título",
   "budget.field": "Orçamento",
   "budget.auto": "Automático",

@@ -9,6 +9,7 @@ import {
 } from "./dates"
 import { currencyCode, isoDate } from "./domain"
 import { MAX_MINOR, type CurrencyCode } from "./money"
+import type { ProbableRenewal } from "./probable-renewals"
 import type { Entry, Split } from "./spending"
 
 /**
@@ -590,6 +591,12 @@ export type OutsideCharge = {
   amountMinor: number
   currency: CurrencyCode
   kind: ChargeKind
+  /**
+   * The subscription this statement line probably renews, though no
+   * payment records it: the charge waits for the owner instead of counting
+   * as everyday spending.
+   */
+  renews: ProbableRenewal | null
 }
 
 export type BudgetUsage = {
@@ -752,7 +759,8 @@ export function budgetWindow(
  * refund's `refundOfId`, a friend's share's bill) unless the owner decided
  * about the refund itself, and counts in that budget's period of its own
  * day, if the budget runs then. A refund of nothing known counts only where
- * it is assigned.
+ * it is assigned. A line that looks like a renewal nobody recorded counts
+ * nowhere until the owner records it or picks a budget.
  */
 export function budgetMonth(input: {
   month: string
@@ -767,6 +775,8 @@ export function budgetMonth(input: {
   line: (paymentId: string) => PaymentLine | null
   /** A bill split a friend's share pays part of, from any month. */
   bill: (splitId: string) => { entry: Entry; split: Split } | null
+  /** Undecided lines that look like unrecorded renewals, by line id. */
+  renewals?: Map<string, ProbableRenewal>
   convert: Convert
 }): BudgetMonth {
   const { month, budgets } = input
@@ -911,12 +921,16 @@ export function budgetMonth(input: {
     money: { amountMinor: number; currency: CurrencyCode; day: IsoDate },
     target: Omit<
       OutsideCharge,
-      "amountMinor" | "currency" | "day" | "kind" | "budgetId"
-    >
+      "amountMinor" | "currency" | "day" | "kind" | "budgetId" | "renews"
+    >,
+    renews: ProbableRenewal | null = null
   ) => {
     // The month's own charges are listed; the rest only add to a period.
     const own = monthKey(money.day) === month
-    const r = resolveCharge(budgets, charge, lookup)
+    const r: Resolution =
+      renews && !explicit(charge.decision) && !charge.decision.reimburseById
+        ? { status: "outside" }
+        : resolveCharge(budgets, charge, lookup)
     if (r.status === "leftOut") return void (own && (leftOut += 1))
     if (r.status === "paidBack") return void (own && (paidBack += 1))
     // A refund follows its charge's budget into the period of its own day.
@@ -940,7 +954,8 @@ export function budgetMonth(input: {
         // that charge went, here too.
         charge.decision.budgetId !== null
       if (!could) {
-        const bit = kindBit(charge.kind)
+        // A probable renewal is a subscription budget's business too.
+        const bit = kindBit(charge.kind) | (renews ? MASK_SUBSCRIPTION : 0)
         if ((maskForDay(money.day) & bit) !== 0) {
           could = true
         } else {
@@ -960,6 +975,7 @@ export function budgetMonth(input: {
           amountMinor: money.amountMinor,
           currency: money.currency,
           kind: charge.kind,
+          renews,
         })
       return
     }
@@ -1035,7 +1051,8 @@ export function budgetMonth(input: {
           ? { ...splitCharge(bill.entry, bill.split), assigned: null }
           : splitCharge(entry, split),
         money,
-        target
+        target,
+        linked ? null : (input.renewals?.get(entry.id) ?? null)
       )
     }
   }

@@ -117,6 +117,7 @@ export const ru: Messages = {
     "{count, plural, one {Для # списания} few {Для # списаний} many {Для # списаний} other {Для # списания}} пока нет курса",
   "budget.outside":
     "{count, plural, one {# списание не входит} few {# списания не входят} many {# списаний не входят} other {# списания не входят}} ни в один бюджет",
+  "budget.maybeRenewal": "Похоже на продление {service}",
   "budget.untitled": "Без названия",
   "budget.field": "Бюджет",
   "budget.auto": "Авто",

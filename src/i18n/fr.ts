@@ -122,6 +122,7 @@ const messages: Messages = {
     "{count, plural, one {# débit n'a} many {# débits n'ont} other {# débits n'ont}} pas encore de taux de change",
   "budget.outside":
     "{count, plural, one {# débit ne compte} many {# débits ne comptent} other {# débits ne comptent}} dans aucun budget",
+  "budget.maybeRenewal": "Ressemble à un renouvellement de {service}",
   "budget.untitled": "Sans titre",
   "budget.field": "Budget",
   "budget.auto": "Auto",

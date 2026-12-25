@@ -69,7 +69,13 @@ import {
   type RuleInput,
 } from "../shared/spending"
 import type { CardLines } from "../shared/card-totals"
-import type { MethodKind, PaymentMethod } from "../shared/domain"
+import {
+  probableRenewals,
+  RENEWAL_EARLY_DAYS,
+  RENEWAL_LATE_DAYS,
+  type ProbableRenewal,
+} from "../shared/probable-renewals"
+import type { MethodKind, Payment, PaymentMethod } from "../shared/domain"
 import type { Db } from "./db/client"
 import {
   accounts as ledgerAccounts,
@@ -650,6 +656,11 @@ export class SpendingStore {
           ),
           ...triggerAll(
             "plans",
+            "budget = budget + 1, spending = spending + 1"
+          ),
+          // A card's currency rules out renewals it could not have paid.
+          ...triggerAll(
+            "payment_methods",
             "budget = budget + 1, spending = spending + 1"
           ),
           ...triggerAll(
@@ -5598,6 +5609,86 @@ export class SpendingStore {
   }
 
   /**
+   * Undecided digital lines of these days that look like a renewal nobody
+   * recorded (shared/probable-renewals.ts). The days around them are read
+   * too: a charge competes for a subscription with those next to it,
+   * whichever month is asked about.
+   */
+  private probableRenewals(
+    from: IsoDate,
+    to: IsoDate,
+    convert: Convert
+  ): Map<string, ProbableRenewal> {
+    const reach = RENEWAL_EARLY_DAYS + RENEWAL_LATE_DAYS
+    const first = addDays(from, -reach)
+    const last = addDays(to, reach)
+    const lines = this.db
+      .select({
+        id: entries.id,
+        occurredOn: entries.occurredOn,
+        amountMinor: sql<number>`-${entries.amountMinor}`,
+        currency: entries.currency,
+        methodId: entries.methodId,
+      })
+      .from(entries)
+      .innerJoin(splits, eq(splits.entryId, entries.id))
+      .where(
+        and(
+          between(entries.occurredOn, first, last),
+          eq(entries.state, "posted"),
+          sql`${entries.amountMinor} < 0`,
+          isNull(entries.budgetId),
+          eq(entries.offBudget, false),
+          eq(splits.purpose, "spend"),
+          inArray(splits.categoryId, [...SUBSCRIPTION_LIKE]),
+          // A rule knows the merchant, the owner knows the line.
+          isNull(splits.ruleId),
+          eq(splits.manual, false),
+          isNull(splits.paymentId),
+          isNull(splits.transferGroup),
+          isNull(splits.reimburseById),
+          eq(splits.amountMinor, entries.amountMinor)
+        )
+      )
+      .all()
+    if (lines.length === 0) return new Map()
+    // Every period that ends near these lines, however long ago it was
+    // paid, and what was paid since: a later period is the renewal. One
+    // without dates of its own lasts its account's interval.
+    const periodsFrom = addDays(first, -reach)
+    const accounts = this.ledger.listAccounts()
+    const longest = Math.max(
+      0,
+      ...accounts.map(
+        (a) => a.intervalCount * (a.intervalUnit === "year" ? 366 : 31)
+      )
+    )
+    const ledgerPayments = this.db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          inArray(payments.kind, ["subscription", "refund"]),
+          or(
+            gte(payments.periodEnd, periodsFrom),
+            gte(payments.paidOn, addDays(periodsFrom, -longest))
+          )
+        )
+      )
+      .all() as Payment[]
+    const cards = new Map(
+      this.ledger.listMethods().map((m) => [m.id, m.currency])
+    )
+    return probableRenewals({
+      lines,
+      accounts,
+      payments: ledgerPayments,
+      cardCurrency: (id) => cards.get(id) ?? null,
+      convert,
+    })
+  }
+
+  /**
    * One month of budgets, cached per `(budgetRevision, dataVersion, ratesVersion, month, today)`
    * in a bounded 24-entry LRU. On cache miss it reads only the calendar month
    * and the whole of each period it shows, computing `entryTitle()` lazily
@@ -5725,6 +5816,9 @@ export class SpendingStore {
       allocated,
       line: (paymentId) => paymentLines.get(paymentId) ?? null,
       bill: (splitId) => billsBySplit.get(splitId) ?? null,
+      renewals: budgets.length
+        ? this.probableRenewals(from, to, convert)
+        : undefined,
       convert,
     })
     if (lazyTitle && result.outside.some((o) => o.target === "entry")) {

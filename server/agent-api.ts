@@ -325,7 +325,7 @@ export const OPERATIONS: readonly Operation[] = [
     tag: "Spending",
     summary: "Spending totals for a period",
     description:
-      "Everyday spending, subscriptions, income, transfers and money paid back for a month, its year or all time, by category and by month. Transfers between own accounts never count as spending.",
+      "Everyday spending, subscriptions, income, transfers and money paid back for a month, its year or all time, by category and by month. Transfers between own accounts never count as spending. `budgets.outside` lists the month's charges no budget counts; one with `renews` looks like a renewal of that account nobody recorded: once the owner confirms it, record the payment at the line's day and amount and it is matched, or give the line a budget with assign_operation_budget.",
     query: spendingQuery,
   },
   {

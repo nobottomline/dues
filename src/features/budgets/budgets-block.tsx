@@ -10,6 +10,7 @@ import {
 import { addDays } from "@shared/dates"
 import { ChunkBoundary } from "@/components/app/chunk-boundary"
 import { Money } from "@/components/app/money"
+import { useRenew } from "@/components/app/payment-dialog"
 import { freshRow, ShowMore, useReveal } from "@/components/app/show-more"
 import { useI18n } from "@/i18n"
 import { api, type SpendingView } from "@/lib/api"
@@ -17,6 +18,7 @@ import { useFormat } from "@/lib/format"
 import { lazyComponent } from "@/lib/lazy-component"
 import { useCanEdit, useLookups, useWrite } from "@/lib/queries"
 import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
 import { BudgetSelect, type BudgetChoice } from "./budget-select"
 import { budgetName, budgetRule, scopeLabel } from "./labels"
 
@@ -369,6 +371,13 @@ function Outside({
   const [open, setOpen] = useState(false)
   const reveal = useReveal(items, { initial: 10, step: 20 })
   const count = total ?? items.length
+  const { accounts, services } = useLookups()
+  const renew = useRenew()
+  /** The service a line probably renews, when nobody recorded it. */
+  const renewed = (item: OutsideCharge) => {
+    const account = item.renews && accounts.get(item.renews.accountId)
+    return account ? services.get(account.serviceId)?.name : undefined
+  }
   const assign = useWrite(
     async ({ item, choice }: { item: OutsideCharge; choice: BudgetChoice }) => {
       if (item.target === "entry")
@@ -401,40 +410,68 @@ function Outside({
       </button>
       {open && (
         <ul className="divide-y border-t">
-          {reveal.visible.map((item, i) => (
-            <li
-              // One line can have several parts outside budgets.
-              key={`${item.target}-${item.id}-${i}`}
-              className={cn(
-                "flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2",
-                freshRow(reveal, i)
-              )}
-            >
-              <span className="min-w-0 flex-1 text-[13px]">
-                <span className="block truncate">
-                  {item.title || t("budget.untitled")}
+          {reveal.visible.map((item, i) => {
+            const service = renewed(item)
+            const renews = item.renews
+            return (
+              <li
+                // One line can have several parts outside budgets.
+                key={`${item.target}-${item.id}-${i}`}
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2",
+                  freshRow(reveal, i)
+                )}
+              >
+                <span className="min-w-0 flex-1 basis-40 text-[13px]">
+                  <span className="block truncate">
+                    {item.title || t("budget.untitled")}
+                  </span>
+                  <span className="text-[12px] text-muted-foreground">
+                    {f.date(item.day)} ·{" "}
+                    <Money minor={item.amountMinor} currency={item.currency} />
+                  </span>
+                  {service && (
+                    <span className="block text-[12px] text-foreground">
+                      {t("budget.maybeRenewal", { service })}
+                    </span>
+                  )}
                 </span>
-                <span className="text-[12px] text-muted-foreground">
-                  {f.date(item.day)} ·{" "}
-                  <Money minor={item.amountMinor} currency={item.currency} />
-                </span>
-              </span>
-              {canEdit && (
-                <BudgetSelect
-                  size="sm"
-                  className="w-48 max-w-full"
-                  value={{ budgetId: item.budgetId, offBudget: false }}
-                  charge={{
-                    day: item.day,
-                    currency: item.currency,
-                    kind: item.kind,
-                  }}
-                  disabled={assign.isPending}
-                  onChange={(choice) => assign.mutate({ item, choice })}
-                />
-              )}
-            </li>
-          ))}
+                {canEdit && (
+                  <span className="flex max-w-full flex-wrap items-center gap-2">
+                    {service && renews && (
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          void renew(renews.accountId, renews.paymentId, {
+                            day: item.day,
+                            amountMinor: item.amountMinor,
+                            currency: item.currency,
+                            methodId: renews.methodId,
+                            samePlan: renews.samePlan,
+                          })
+                        }
+                      >
+                        {t("action.renew")}
+                      </Button>
+                    )}
+                    <BudgetSelect
+                      size="sm"
+                      className="max-w-full min-w-0 flex-1 basis-48"
+                      value={{ budgetId: item.budgetId, offBudget: false }}
+                      charge={{
+                        day: item.day,
+                        currency: item.currency,
+                        kind: item.kind,
+                      }}
+                      waits={renews !== null}
+                      disabled={assign.isPending}
+                      onChange={(choice) => assign.mutate({ item, choice })}
+                    />
+                  </span>
+                )}
+              </li>
+            )
+          })}
           <ShowMore
             reveal={reveal}
             noun={
