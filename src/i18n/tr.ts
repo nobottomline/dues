@@ -117,6 +117,7 @@ const messages: Messages = {
     "{count, plural, one {# tahsilatın} other {# tahsilatın}} henüz kuru yok",
   "budget.outside":
     "{count, plural, one {# tahsilat} other {# tahsilat}} hiçbir bütçeye girmiyor",
+  "budget.maybeRenewal": "{service} yenilemesi gibi görünüyor",
   "budget.untitled": "Adsız",
   "budget.field": "Bütçe",
   "budget.auto": "Otomatik",

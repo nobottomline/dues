@@ -52,6 +52,8 @@ import {
   categoryFromBankOnly,
   LABEL_FITS_SUBSCRIPTION,
   labelRulesOutSubscription,
+  RESELLERS_RULE,
+  vagueService,
   cleanDescription,
   ruleRuns,
   type Category,
@@ -69,7 +71,14 @@ import {
   type RuleInput,
 } from "../shared/spending"
 import type { CardLines } from "../shared/card-totals"
-import type { MethodKind, PaymentMethod } from "../shared/domain"
+import {
+  probableRenewals,
+  RENEWAL_EARLY_DAYS,
+  RENEWAL_LATE_DAYS,
+  type ProbableRenewal,
+  type UnexplainedLine,
+} from "../shared/probable-renewals"
+import type { MethodKind, Payment, PaymentMethod } from "../shared/domain"
 import type { Db } from "./db/client"
 import {
   accounts as ledgerAccounts,
@@ -248,6 +257,8 @@ export const FIRST_LEDGER_MONTH = "1900-01"
  * (three days each way), with room for a leg that gives up its partner.
  */
 const MATCH_MARGIN_DAYS = 7
+/** How long after a charge its full return is still taken for its own. */
+const RETURN_DAYS = 30
 /** Separate windows a scoped pass takes before the full pass is cheaper. */
 const MATCH_MAX_WINDOWS = 32
 /** Max fixed-point iterations or total days spanned before falling back to full match. */
@@ -650,6 +661,11 @@ export class SpendingStore {
           ),
           ...triggerAll(
             "plans",
+            "budget = budget + 1, spending = spending + 1"
+          ),
+          // A card's currency rules out renewals it could not have paid.
+          ...triggerAll(
+            "payment_methods",
             "budget = budget + 1, spending = spending + 1"
           ),
           ...triggerAll(
@@ -4222,7 +4238,10 @@ export class SpendingStore {
           r.payment.status === "paid" &&
           !r.payment.duplicateOfId &&
           !r.payment.fromBalance &&
-          paymentFitsLine(r.payment, r.entry) !== "amount"
+          // A guess on the price, or a line that took the payment only
+          // because no other charge of that amount was there yet.
+          (paymentFitsLine(r.payment, r.entry) !== "amount" ||
+            vagueService({ ...r.split, categoryId: "cat-services" }, r.entry))
       )
       .map(({ split, entry, payment: p }) => ({
         id: p.id,
@@ -4304,6 +4323,8 @@ export class SpendingStore {
     )
     // Only digital purchases, unexplained lines, or lines a rule called a
     // subscription can be one: a grocery bill of the same amount cannot.
+    // One filed under a code that says nothing takes a payment of exactly
+    // its amount, as a guess.
     // A line held only by a guess on the price gives way to a payment of
     // exactly its amount (the owner's own links never do).
     const allRows = rivals.length ? [...open, ...rivals] : open
@@ -4335,7 +4356,8 @@ export class SpendingStore {
               // A label alone that fits a subscription (cinema, courses)
               // does not rule one out; a groceries label does.
               (LABEL_FITS_SUBSCRIPTION.has(r.split.categoryId) &&
-                bankOnly(r)))))
+                bankOnly(r)) ||
+              vagueService(r.split, r.entry))))
     const line = (r: MatchRow) => ({
       id: r.split.id,
       accountId: r.entry.accountId,
@@ -4346,6 +4368,7 @@ export class SpendingStore {
       merchantCurrency: r.entry.merchantCurrency,
       methodId: r.entry.methodId,
       weak: weak(r),
+      vague: vagueService(r.split, r.entry),
     })
     const bySplit = new Map(open.map((r) => [r.split.id, r]))
     const byPayment = new Map(ledgerPayments.map((p) => [p.id, p]))
@@ -4367,6 +4390,7 @@ export class SpendingStore {
       const by = paymentFitsLine(p, matchedLine)
       if (!by) return false
       for (const other of rivalLines) {
+        if (other.vague && !matchedLine.vague) continue
         if (
           Math.abs(diffDays(p.paidOn, other.occurredOn)) > PAYMENT_WINDOW_DAYS
         )
@@ -5598,6 +5622,183 @@ export class SpendingStore {
   }
 
   /**
+   * Undecided digital lines of these days that look like a renewal nobody
+   * recorded (shared/probable-renewals.ts). The days around them are read
+   * too: a charge competes for a subscription with those next to it,
+   * whichever month is asked about.
+   */
+  private probableRenewals(
+    from: IsoDate,
+    to: IsoDate,
+    read: Entry[],
+    convert: Convert
+  ): Map<string, ProbableRenewal> {
+    // Most months have no such line: nothing more to read then.
+    if (
+      !read.some((e) =>
+        e.splits.some(
+          (s) =>
+            s.purpose === "spend" &&
+            !s.paymentId &&
+            !s.manual &&
+            (s.ruleId === null || s.ruleId === RESELLERS_RULE) &&
+            s.categoryId !== null &&
+            SUBSCRIPTION_LIKE.has(s.categoryId)
+        )
+      )
+    )
+      return new Map()
+    const reach = RENEWAL_EARLY_DAYS + RENEWAL_LATE_DAYS
+    const first = addDays(from, -reach)
+    const last = addDays(to, reach)
+    const charges = this.db
+      .select({
+        id: entries.id,
+        accountId: entries.accountId,
+        occurredOn: entries.occurredOn,
+        amountMinor: sql<number>`-${entries.amountMinor}`,
+        currency: entries.currency,
+        methodId: entries.methodId,
+      })
+      .from(entries)
+      .innerJoin(splits, eq(splits.entryId, entries.id))
+      .where(
+        and(
+          between(entries.occurredOn, first, last),
+          eq(entries.state, "posted"),
+          sql`${entries.amountMinor} < 0`,
+          isNull(entries.budgetId),
+          eq(entries.offBudget, false),
+          eq(splits.purpose, "spend"),
+          inArray(splits.categoryId, [...SUBSCRIPTION_LIKE]),
+          // A rule knows the merchant and the owner knows the line; the
+          // built-in one for resellers only knows that it sells anything.
+          or(isNull(splits.ruleId), eq(splits.ruleId, RESELLERS_RULE)),
+          eq(splits.manual, false),
+          isNull(splits.paymentId),
+          isNull(splits.transferGroup),
+          isNull(splits.reimburseById),
+          eq(splits.amountMinor, entries.amountMinor)
+        )
+      )
+      .all()
+    const lines = this.withoutReturned(charges)
+    if (lines.length === 0) return new Map()
+    // Every period that ends near these lines, however long ago it was
+    // paid, and what was paid since: a later period is the renewal. One
+    // without dates of its own lasts its account's interval.
+    const periodsFrom = addDays(first, -reach)
+    const accounts = this.ledger.listAccounts()
+    const days = { day: 1, week: 7, month: 31, year: 366 }
+    const longest = Math.max(
+      0,
+      ...accounts.map((a) => a.intervalCount * days[a.intervalUnit])
+    )
+    const periods = this.db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          eq(payments.kind, "subscription"),
+          eq(payments.status, "paid"),
+          isNull(payments.duplicateOfId),
+          lte(payments.paidOn, addDays(last, reach)),
+          or(
+            gte(payments.periodEnd, periodsFrom),
+            gte(
+              sql`coalesce(${payments.periodStart}, ${payments.paidOn})`,
+              addDays(periodsFrom, -longest)
+            )
+          )
+        )
+      )
+      .all() as Payment[]
+    if (periods.length === 0) return new Map()
+    // However long ago they were made.
+    const refunds = this.db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          eq(payments.kind, "refund"),
+          sql`${payments.refundOfId} is not null`
+        )
+      )
+      .all() as Payment[]
+    const cards = new Map(this.ledger.listMethods().map((m) => [m.id, m]))
+    return probableRenewals({
+      lines,
+      accounts,
+      payments: [...periods, ...refunds],
+      card: (id) => cards.get(id),
+      convert,
+    })
+  }
+
+  /**
+   * Charges less those the bank returned in full: the two cancel out where
+   * they are. Each return answers for one charge (a retried payment leaves
+   * the attempt that went through), and one that has its own explanation,
+   * a friend's share or a recorded refund, answers for none.
+   */
+  private withoutReturned(charges: UnexplainedLine[]): UnexplainedLine[] {
+    if (charges.length === 0) return charges
+    const open = new Map<string, UnexplainedLine[]>()
+    const byDay = [...charges].sort((a, b) =>
+      a.occurredOn < b.occurredOn ? -1 : a.occurredOn > b.occurredOn ? 1 : 0
+    )
+    for (const c of byDay) {
+      const key = `${c.accountId}|${c.amountMinor}`
+      const same = open.get(key)
+      if (same) same.push(c)
+      else open.set(key, [c])
+    }
+    const credits = this.db
+      .select({
+        accountId: entries.accountId,
+        occurredOn: entries.occurredOn,
+        amountMinor: entries.amountMinor,
+        bankCategory: entries.bankCategory,
+      })
+      .from(entries)
+      .innerJoin(splits, eq(splits.entryId, entries.id))
+      .where(
+        and(
+          between(
+            entries.occurredOn,
+            byDay[0].occurredOn,
+            addDays(byDay.at(-1)!.occurredOn, RETURN_DAYS)
+          ),
+          eq(entries.state, "posted"),
+          sql`${entries.amountMinor} > 0`,
+          eq(splits.purpose, "refund"),
+          eq(splits.amountMinor, entries.amountMinor),
+          isNull(splits.shareOf),
+          isNull(splits.paymentId),
+          or(
+            isNull(splits.categoryId),
+            inArray(splits.categoryId, [...SUBSCRIPTION_LIKE])
+          )
+        )
+      )
+      .orderBy(asc(entries.occurredOn), asc(entries.id))
+      .all()
+    const returned = new Set<string>()
+    for (const credit of credits) {
+      if (labelRulesOutSubscription(credit)) continue
+      const same = open.get(`${credit.accountId}|${credit.amountMinor}`)
+      const at =
+        same?.findIndex(
+          (c) =>
+            c.occurredOn <= credit.occurredOn &&
+            diffDays(c.occurredOn, credit.occurredOn) <= RETURN_DAYS
+        ) ?? -1
+      if (at >= 0) returned.add(same!.splice(at, 1)[0].id)
+    }
+    return charges.filter((c) => !returned.has(c.id))
+  }
+
+  /**
    * One month of budgets, cached per `(budgetRevision, dataVersion, ratesVersion, month, today)`
    * in a bounded 24-entry LRU. On cache miss it reads only the calendar month
    * and the whole of each period it shows, computing `entryTitle()` lazily
@@ -5725,6 +5926,9 @@ export class SpendingStore {
       allocated,
       line: (paymentId) => paymentLines.get(paymentId) ?? null,
       bill: (splitId) => billsBySplit.get(splitId) ?? null,
+      renewals: budgets.length
+        ? this.probableRenewals(from, to, lines, convert)
+        : undefined,
       convert,
     })
     if (lazyTitle && result.outside.some((o) => o.target === "entry")) {

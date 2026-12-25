@@ -60,6 +60,7 @@ export function BudgetSelect({
   value,
   onChange,
   charge,
+  waits = false,
   disabled,
   className,
   size,
@@ -69,6 +70,8 @@ export function BudgetSelect({
   onChange: (value: BudgetChoice) => void
   /** Day, currency and kind, for the "Auto" hint and active budgets. */
   charge: { day: string; currency: string; kind: ChargeKind } | null
+  /** No rule takes the charge until the owner decides (a probable renewal). */
+  waits?: boolean
   disabled?: boolean
   className?: string
   size?: "sm" | "default"
@@ -82,19 +85,21 @@ export function BudgetSelect({
   const chargeKind = charge?.kind ?? null
   const auto = useMemo(
     () =>
-      chargeDay && chargeCurrency && chargeKind
-        ? resolveCharge(
-            budgets,
-            {
-              day: chargeDay,
-              currency: chargeCurrency,
-              kind: chargeKind,
-              decision: AUTO_DECISION,
-            },
-            lookup
-          )
-        : null,
-    [budgets, chargeDay, chargeCurrency, chargeKind, lookup]
+      waits
+        ? ({ status: "outside" } as const)
+        : chargeDay && chargeCurrency && chargeKind
+          ? resolveCharge(
+              budgets,
+              {
+                day: chargeDay,
+                currency: chargeCurrency,
+                kind: chargeKind,
+                decision: AUTO_DECISION,
+              },
+              lookup
+            )
+          : null,
+    [budgets, chargeDay, chargeCurrency, chargeKind, lookup, waits]
   )
   const { ordered, activeIds } = useMemo(() => {
     if (!chargeDay) return { ordered: budgets, activeIds: null }

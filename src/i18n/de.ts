@@ -119,6 +119,7 @@ const messages: Messages = {
     "{count, plural, one {Für # Abbuchung fehlt} other {Für # Abbuchungen fehlt}} noch ein Kurs",
   "budget.outside":
     "{count, plural, one {# Abbuchung zählt} other {# Abbuchungen zählen}} zu keinem Budget",
+  "budget.maybeRenewal": "Sieht nach einer Verlängerung von {service} aus",
   "budget.untitled": "Ohne Titel",
   "budget.field": "Budget",
   "budget.auto": "Automatisch",

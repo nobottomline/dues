@@ -107,6 +107,7 @@ const messages: Messages = {
   "budget.paidBackCount": "{count, plural, other {# 笔另行报销}}",
   "budget.missingRates": "{count, plural, other {# 笔扣款}}暂无汇率",
   "budget.outside": "{count, plural, other {# 笔扣款}}未计入任何预算",
+  "budget.maybeRenewal": "看起来是 {service} 的续费",
   "budget.untitled": "无标题",
   "budget.field": "预算",
   "budget.auto": "自动",

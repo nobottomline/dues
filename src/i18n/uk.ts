@@ -118,6 +118,7 @@ const messages: Messages = {
     "{count, plural, one {Для # списання} few {Для # списань} many {Для # списань} other {Для # списання}} ще немає курсу",
   "budget.outside":
     "{count, plural, one {# списання не входить} few {# списання не входять} many {# списань не входять} other {# списання не входять}} у жоден бюджет",
+  "budget.maybeRenewal": "Схоже на поновлення {service}",
   "budget.untitled": "Без назви",
   "budget.field": "Бюджет",
   "budget.auto": "Авто",

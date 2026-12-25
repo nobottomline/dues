@@ -338,6 +338,12 @@ export type ClassifyInput = {
 }
 
 /**
+ * Payment processors behind marketplaces of keys and subscriptions: the
+ * rule knows the goods are digital, not what was bought.
+ */
+export const RESELLERS_RULE = "builtin-resellers"
+
+/**
  * Generic rules that hold for most Russian banks and common merchants.
  * Owner-specific facts (your own name, your parents) are owner rules.
  */
@@ -1448,6 +1454,32 @@ export const SUBSCRIPTION_LIKE = DIGITAL
  */
 export const LABEL_FITS_SUBSCRIPTION = new Set(["cat-fun", "cat-education"])
 
+/** "Miscellaneous services", where processors file what fits nowhere. */
+const MISC_SERVICES_MCC = "7299"
+
+/**
+ * Whether a line is filed under services by nothing but that code. It says
+ * so little that a payment of exactly the line's amount may explain it,
+ * though only as a guess for the owner to confirm.
+ */
+export function vagueService(
+  split: { manual: boolean; categoryId: string | null; ruleId: string | null },
+  entry: {
+    description: string
+    mcc: string | null
+    bankCategory: string | null
+  }
+): boolean {
+  return (
+    !split.manual &&
+    !split.ruleId &&
+    split.categoryId === "cat-services" &&
+    effectiveMcc(entry) === MISC_SERVICES_MCC &&
+    // A bank that calls it a salon or a café does say something.
+    [null, "cat-services"].includes(categoryForBank(entry.bankCategory))
+  )
+}
+
 /**
  * Whether the bank's label names a purchase that cannot be a subscription
  * charge ("Супермаркеты"), whatever the sign: a refund of groceries is no
@@ -1482,6 +1514,11 @@ export function matchPayments(
     methodId?: string | null
     /** Held by a guess on the price: only an exact amount takes it. */
     weak?: boolean
+    /**
+     * Filed under a code that says nothing (`vagueService`): takes only an
+     * exact amount no other line wanted, always as a guess.
+     */
+    vague?: boolean
   }[],
   payments: PaymentCandidate[]
 ): [lineId: string, paymentId: string, doubtful: boolean][] {
@@ -1552,10 +1589,21 @@ export function matchPayments(
   // The bank's own figure first, then the merchant's amount a payment was
   // written in, then a face value: a weaker likeness must not take a
   // payment from the line that charged exactly that. A line held by a
-  // guess gives way only to the exact charge.
-  for (const by of ["amount", "merchant", "price"] as const)
+  // guess gives way only to the exact charge. A line that says nothing about
+  // itself comes last and is no rival to one that does.
+  for (const [by, vague] of [
+    ["amount", false],
+    ["merchant", false],
+    ["price", false],
+    ["amount", true],
+  ] as const)
     for (const line of sorted) {
-      if (taken.has(line.id) || (by !== "amount" && line.weak)) continue
+      if (
+        !!line.vague !== vague ||
+        taken.has(line.id) ||
+        (by !== "amount" && line.weak)
+      )
+        continue
       const merchant =
         line.merchantMinor && line.merchantCurrency
           ? `${line.merchantCurrency}|${Math.abs(line.merchantMinor)}`
@@ -1570,7 +1618,7 @@ export function matchPayments(
       for (const p of around(pool, line.day))
         if (
           !used.has(p.id) &&
-          !(p.weak && (line.weak || by !== "amount")) &&
+          !(p.weak && (line.weak || line.vague || by !== "amount")) &&
           near(line, p) &&
           paymentFitsLine(p, line) === by
         )
@@ -1590,7 +1638,8 @@ export function matchPayments(
       // Another line resembling the payment only more loosely is no rival.
       const rival = (others: Line[] | undefined) => {
         for (const other of around(others, chosen.day)) {
-          if (other === line || !near(other, chosen)) continue
+          if (other === line || (other.vague && !line.vague)) continue
+          if (!near(other, chosen)) continue
           const fit = paymentFitsLine(chosen, other)
           if (fit !== null && rank[fit] <= rank[by]) return true
         }
@@ -1598,6 +1647,7 @@ export function matchPayments(
       }
       const money = `${chosen.currency}|${chosen.amountMinor}`
       const doubtful =
+        vague ||
         options.length > 1 ||
         by === "price" ||
         rival(linesByMoney.get(money)) ||

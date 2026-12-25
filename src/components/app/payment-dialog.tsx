@@ -131,6 +131,45 @@ export function planChangePrefill(
   }
 }
 
+/** The bank's charge that paid a renewal nobody recorded. */
+export type RenewalCharge = {
+  day: string
+  amountMinor: number
+  currency: string
+  /** The card to record it with, when it is known to fit the charge. */
+  methodId: string | null
+  /** The price fits the last plan; otherwise the owner picks the plan. */
+  samePlan: boolean
+}
+
+/**
+ * Prefill for a renewal the bank already charged: dated by the charge, at
+ * the bank's figure and card, so saving it matches the statement line.
+ */
+export function chargedRenewalPrefill(
+  last: Payment,
+  account: Account,
+  charge: RenewalCharge
+): Prefill {
+  const prefill = renewalPrefill(
+    last,
+    // Recorded by the day it was paid, also when the service renews itself.
+    { ...account, renewal: "manual" },
+    charge.day
+  )
+  return {
+    ...prefill,
+    planId: charge.samePlan ? prefill.planId : null,
+    amountMinor: charge.amountMinor,
+    currency: charge.currency,
+    faceAmountMinor: null,
+    faceCurrency: null,
+    fromBalance: false,
+    // Another card would be refused, or keep the line from matching.
+    methodId: charge.methodId,
+  }
+}
+
 /** The latest renew or plan-change asked for, across pages: one dialog serves them all. */
 let renewAsked = 0
 
@@ -152,7 +191,8 @@ function usePeriodOpener(mode: "renew" | "changePlan") {
   return useCallback(
     async (
       accountId: string,
-      paymentId?: string
+      paymentId?: string,
+      charge?: RenewalCharge
     ): Promise<(() => void) | null> => {
       const account = lookups.accounts.get(accountId)
       const data =
@@ -231,9 +271,11 @@ function usePeriodOpener(mode: "renew" | "changePlan") {
           })
       return () =>
         dialog.open({
-          prefill: isPeriod(last)
-            ? renewalPrefill(last, account, data.asOf)
-            : { accountId },
+          prefill: !isPeriod(last)
+            ? { accountId }
+            : charge
+              ? chargedRenewalPrefill(last, account, charge)
+              : renewalPrefill(last, account, data.asOf),
         })
     },
     [lookups.accounts, dialog, client, t, router, mode]
@@ -243,8 +285,8 @@ function usePeriodOpener(mode: "renew" | "changePlan") {
 function usePeriodAction(mode: "renew" | "changePlan") {
   const prepare = usePeriodOpener(mode)
   return useCallback(
-    async (accountId: string, paymentId?: string) => {
-      ;(await prepare(accountId, paymentId))?.()
+    async (accountId: string, paymentId?: string, charge?: RenewalCharge) => {
+      ;(await prepare(accountId, paymentId, charge))?.()
     },
     [prepare]
   )
@@ -252,7 +294,8 @@ function usePeriodAction(mode: "renew" | "changePlan") {
 
 /**
  * Opens the payment form to renew an account: the given payment's period
- * when known (one seat of several), otherwise the one ending last.
+ * when known (one seat of several), otherwise the one ending last. With the
+ * bank's charge, the form holds its day, figure and card.
  */
 export function useRenew() {
   return usePeriodAction("renew")
