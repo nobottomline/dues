@@ -3,15 +3,15 @@
  * the words of the one notification that carries them. Pure, so the server
  * (Web Push now, other channels later) and the tests share it.
  *
- * Reminders come from the same derived renewals the Overview shows, so a
- * reminder never says anything the ledger does not. Each one has a stable
+ * Ledger renewals follow Overview. Standalone bank reminders follow
+ * the interval set on a posted debit. Each reminder has a stable
  * key built from the payment it continues: recording the renewal moves the
  * chain on and the reminder is simply no longer due.
  */
 import { deliveryCopy } from "./delivery-copy"
 import { LANGUAGE_IDS, type Locale } from "./locales"
 import type { AccountSummary } from "./analytics"
-import { diffDays, type IsoDate } from "./dates"
+import { nextDebit, diffDays, type IsoDate } from "./dates"
 import type { Account, RenewalMode, Service } from "./domain"
 import { formatMoney, type CurrencyCode } from "./money"
 
@@ -32,6 +32,7 @@ export type ReminderPrefs = {
 export type ReminderKind = "upcoming" | "today" | "overdue"
 
 export type Reminder = {
+  spending?: boolean
   /** Unique per renewal and kind; a sent key is never sent again. */
   key: string
   kind: ReminderKind
@@ -53,6 +54,14 @@ export type Reminder = {
  * already leaves the last two out).
  */
 export function remindersFor(input: {
+  debits?: {
+    id: string
+    day: IsoDate
+    days: number
+    name: string
+    amountMinor: number
+    currency: CurrencyCode
+  }[]
   asOf: IsoDate
   summaries: AccountSummary[]
   accounts: Account[]
@@ -102,6 +111,33 @@ export function remindersFor(input: {
         renewal: account.renewal,
       })
     }
+  }
+  // A bank debit is an anchor for reminders, never a forecast payment.
+  for (const d of input.debits ?? []) {
+    if (d.days < 1 || d.day > asOf) continue
+    const dueOn = nextDebit(d.day, d.days, asOf)
+    const days = diffDays(asOf, dueOn)
+    const kind =
+      days === 0 && prefs.onTheDay
+        ? "today"
+        : prefs.leadDays > 0 && days <= prefs.leadDays
+          ? "upcoming"
+          : null
+    if (!kind) continue
+    out.push({
+      spending: true,
+      key: `spend:${kind}:${d.id}:${dueOn}`,
+      kind,
+      accountId: d.id,
+      serviceId: "",
+      name: d.name,
+      serviceName: d.name,
+      accountLabel: "",
+      dueOn,
+      amountMinor: d.amountMinor,
+      currency: d.currency,
+      renewal: "auto",
+    })
   }
   return out.sort(byUrgency)
 }
@@ -223,7 +259,9 @@ export function digestFor(input: {
   const url =
     groups.length === 1
       ? count === 1
-        ? `/services/${encodeURIComponent(first.serviceId)}?w=${encodeURIComponent(first.group.workspaceId)}`
+        ? first.spending
+          ? `/spending?w=${encodeURIComponent(first.group.workspaceId)}`
+          : `/services/${encodeURIComponent(first.serviceId)}?w=${encodeURIComponent(first.group.workspaceId)}`
         : `/?w=${encodeURIComponent(first.group.workspaceId)}`
       : "/"
   if (!details) return { title: "Dues", body: headline, url }

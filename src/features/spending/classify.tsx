@@ -7,6 +7,8 @@ import {
   type Entry,
   type SplitPurpose,
 } from "@shared/spending"
+import { nextDebit, today } from "@shared/dates"
+import { useFormat } from "@/lib/format"
 import { Money } from "@/components/app/money"
 import { Button } from "@/components/ui/button"
 import { DialogFooter } from "@/components/ui/dialog"
@@ -58,7 +60,14 @@ export function ClassifyForm({
   const { catalog, parties } = useLookups()
   const label = useCategoryLabel()
   const s = mainSplit(entry)
+  const f = useFormat()
+  const [interval, setIntervalDays] = useState(String(entry.repeatDays ?? ""))
+  const days = interval === "" ? null : Number(interval)
+  const valid =
+    days === null || (Number.isInteger(days) && days >= 1 && days <= 3650)
   const [purpose, setPurpose] = useState<SplitPurpose>(s?.purpose ?? "spend")
+  const standalone =
+    purpose === "subscription" && !s?.paymentId && entry.amountMinor < 0
   const [categoryId, setCategoryId] = useState<string | null>(
     s?.categoryId ?? null
   )
@@ -145,6 +154,7 @@ export function ClassifyForm({
   // Classifying makes the line the owner's decision (rules and matching
   // leave it alone, a friend's share loses its bill): only when it changed.
   const classified =
+    (standalone && days !== (entry.repeatDays ?? null)) ||
     purpose !== (s?.purpose ?? "spend") ||
     categoryId !== (s?.categoryId ?? null) ||
     partyId !== (s?.partyId ?? null) ||
@@ -164,6 +174,7 @@ export function ClassifyForm({
         return
       }
       await api.classifyEntry(entry.id, {
+        ...(standalone ? { repeatDays: days } : {}),
         purpose,
         categoryId:
           purpose === "spend" ||
@@ -472,6 +483,34 @@ export function ClassifyForm({
               </p>
             </div>
           )}
+        {standalone && (
+          <div className="grid gap-1.5">
+            <Label htmlFor="cl-days">{t("spending.repeatDays")}</Label>
+            <Input
+              id="cl-days"
+              type="number"
+              min={1}
+              max={3650}
+              step={1}
+              value={interval}
+              aria-invalid={!valid}
+              onChange={(e) => setIntervalDays(e.target.value)}
+            />
+            <span className="text-xs text-muted-foreground">
+              {valid && days
+                ? t("command.nextRenewal") +
+                  " · " +
+                  f.date(
+                    nextDebit(
+                      entry.occurredOn,
+                      days,
+                      today(catalog?.settings.timeZone)
+                    )
+                  )
+                : t("spending.repeatOff")}
+            </span>
+          </div>
+        )}
         {budgetField && (
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="cl-budget">{t("budget.field")}</Label>
@@ -549,7 +588,11 @@ export function ClassifyForm({
           <Button
             // A budget picked before the payment that decides it is known
             // cannot be put in the right place yet.
-            disabled={save.isPending || (unsure && budgetPick !== null)}
+            disabled={
+              (standalone && !valid) ||
+              save.isPending ||
+              (unsure && budgetPick !== null)
+            }
             // A failure is said by useWrite and keeps the form.
             onClick={() =>
               save.mutateAsync(undefined).then(onDone, () => undefined)

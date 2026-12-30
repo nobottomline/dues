@@ -112,6 +112,7 @@ import {
 import { ledgerReads } from "./ledger-reads"
 import {
   categoryInput,
+  budgetItemsQuery,
   operationsQuery,
   paymentsLookupQuery,
   paymentsQuery,
@@ -2433,6 +2434,15 @@ export function ledgerApi(
         e.splits.flatMap((s) => (s.paymentId ? [s.paymentId] : []))
       )
     )
+  api.get("/spending/budget-items", validate("query", budgetItemsQuery), (c) =>
+    c.json(
+      spending.budgetPage(
+        c.req.valid("query"),
+        today(store.getSettings().timeZone),
+        historical
+      )
+    )
+  )
   // Statement lines of a period, a page at a time.
   api.get("/spending/operations", validate("query", operationsQuery), (c) => {
     const q = c.req.valid("query")

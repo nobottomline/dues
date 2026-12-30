@@ -778,6 +778,16 @@ export const api = {
       { signal }
     )
   },
+  budgetItems: (
+    month: string,
+    budgetId: string,
+    offset: number,
+    signal: AbortSignal
+  ) =>
+    request<import("@shared/budgets").BudgetPage>(
+      urlPath`/api/v1/spending/budget-items?${new URLSearchParams({ month, budgetId, offset: String(offset) })}`,
+      { signal }
+    ),
   operations: (
     params: {
       month?: string

@@ -37,6 +37,8 @@ const messages: Messages = {
   "spending.noSpending": "Diesen Monat keine Alltagsausgaben.",
   "spending.operations": "Umsätze",
   "spending.search": "Umsätze durchsuchen",
+  "spending.repeatDays": "Erinnerungsintervall in Tagen",
+  "spending.repeatOff": "Leer lassen, um Erinnerungen auszuschalten.",
   "spending.noOperations": "Hier ist nichts.",
   "spending.filter.all": "Alle",
   "spending.filter.spend": "Ausgaben",
@@ -111,8 +113,7 @@ const messages: Messages = {
   "budget.left": "Übrig",
   "budget.over": "Überzogen um",
   "budget.received": "Erhalten von {party}",
-  "budget.leftOutCount":
-    "{count, plural, one {# ausgenommen} other {# ausgenommen}}",
+  "budget.leftOutCount": "Aus Budgets ausgeschlossen · {count}",
   "budget.paidBackCount":
     "{count, plural, one {# wird separat erstattet} other {# werden separat erstattet}}",
   "budget.missingRates":

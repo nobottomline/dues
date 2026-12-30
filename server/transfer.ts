@@ -348,6 +348,7 @@ export const ledgerDocument = z.object({
               .optional(),
             handMerchantCurrency: backupCurrencyCode.nullable().optional(),
             budgetId: id.nullable().optional(),
+            repeatDays: z.number().int().min(1).max(3650).nullable().optional(),
             offBudget: z.boolean().default(false),
             splits: z
               .array(

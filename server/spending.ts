@@ -100,6 +100,7 @@ import {
 } from "./importers"
 import { ConflictError, NotFoundError, type Store } from "./store"
 import {
+  type BudgetItem,
   budgetMonth,
   budgetWindow,
   firstMonth,
@@ -358,6 +359,7 @@ const ENTRY_COLS = {
   handMerchantMinor: entries.handMerchantMinor,
   handMerchantCurrency: entries.handMerchantCurrency,
   budgetId: entries.budgetId,
+  repeatDays: entries.repeatDays,
   offBudget: entries.offBudget,
   createdAt: entries.createdAt,
   updatedAt: entries.updatedAt,
@@ -641,7 +643,7 @@ export class SpendingStore {
           ),
           ...triggerAll(
             "budgets",
-            "budget = budget + 1, bounds = bounds + 1, spending = spending + 1"
+            "ops = ops + 1, budget = budget + 1, bounds = bounds + 1, spending = spending + 1"
           ),
           ...triggerAll(
             "budget_amounts",
@@ -2389,6 +2391,7 @@ export class SpendingStore {
       note: r.note,
       importId: r.importId,
       budgetId: r.budgetId,
+      repeatDays: r.repeatDays,
       offBudget: r.offBudget,
       splits: bySplit.get(r.id) ?? [],
     }))
@@ -2437,6 +2440,9 @@ export class SpendingStore {
     // predicates allow SQLite to match the partial indexes `splits_unsorted_idx`,
     // `splits_category_entry_idx` and `splits_non_spend_purpose_idx`.
     const splitConds: SQL[] = []
+    const everydayDebit = sql`(s.purpose='subscription' and s.payment_id is null and exists(
+      select 1 from entries debit join budgets b on b.id=debit.budget_id
+      where debit.id=s.entry_id and b.scope='everyday'))`
     let selectiveSplit = false
     if (input.filter === "unsorted") {
       where.push(sql`${entries.state} = 'posted'`)
@@ -2445,7 +2451,9 @@ export class SpendingStore {
       )
       selectiveSplit = true
     } else if (input.filter === "spend") {
-      splitConds.push(sql`s.purpose in ('spend', 'fee', 'refund')`)
+      splitConds.push(
+        sql`(s.purpose in ('spend', 'fee', 'refund') or ${everydayDebit})`
+      )
     } else if (input.filter === "subscription") {
       splitConds.push(sql`s.purpose != 'spend' and s.purpose = 'subscription'`)
       selectiveSplit = true
@@ -2458,7 +2466,11 @@ export class SpendingStore {
       )
       selectiveSplit = true
     }
-    if (input.category) {
+    if (input.category === "uncategorized") {
+      // The synthetic category in byCategory is only everyday spending.
+      splitConds.push(sql`s.category_id is null and (s.purpose in ('spend','fee') or
+        (s.purpose='refund' and s.payment_id is null) or ${everydayDebit})`)
+    } else if (input.category) {
       const catIds = [
         input.category,
         ...this.db
@@ -2708,6 +2720,43 @@ export class SpendingStore {
     })
   }
 
+  repeatingDebits() {
+    return this.db
+      .select({
+        id: entries.id,
+        occurredOn: entries.occurredOn,
+        repeatDays: entries.repeatDays,
+        amountMinor: entries.amountMinor,
+        currency: entries.currency,
+        payee: entries.payee,
+        counterparty: entries.counterparty,
+        description: entries.description,
+        mcc: entries.mcc,
+      })
+      .from(entries)
+      .innerJoin(splits, eq(splits.entryId, entries.id))
+      .innerJoin(moneyAccounts, eq(moneyAccounts.id, entries.accountId))
+      .where(
+        and(
+          sql`${entries.repeatDays} is not null`,
+          sql`${moneyAccounts.archivedAt} is null`,
+          eq(entries.state, "posted"),
+          sql`${entries.amountMinor}<0`,
+          eq(splits.purpose, "subscription"),
+          sql`${splits.paymentId} is null and ${splits.amountMinor} = ${entries.amountMinor}`
+        )
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        day: row.occurredOn,
+        days: row.repeatDays!,
+        name: entryTitle(row),
+        amountMinor: -row.amountMinor,
+        currency: row.currency,
+      }))
+  }
+
   /**
    * The owner decides what a line is. The decision sticks (rules and
    * matching leave it alone); `remember` also turns it into a rule for
@@ -2791,6 +2840,22 @@ export class SpendingStore {
     if (own.length !== 1)
       throw new ConflictError("Split lines are edited one by one")
     const split = own[0]
+    const standalone =
+      input.purpose === "subscription" &&
+      !split.paymentId &&
+      entry.amountMinor < 0
+    if (input.repeatDays != null && !standalone)
+      throw new ConflictError("Only unmatched subscription debits can repeat")
+    const repeatDays =
+      standalone && input.repeatDays === undefined
+        ? entry.repeatDays
+        : (input.repeatDays ?? null)
+    if (entry.repeatDays !== repeatDays)
+      this.db
+        .update(entries)
+        .set({ repeatDays, updatedAt: now() })
+        .where(eq(entries.id, id))
+        .run()
     if (claimed.has(split.id))
       throw new ConflictError(
         "This line is part of a payback request; delete the request first"
@@ -5035,6 +5100,7 @@ export class SpendingStore {
       "cashback_minor",
       "note",
       "import_id",
+      "repeat_days",
       "budget_id",
       "off_budget",
     ]
@@ -5066,6 +5132,9 @@ export class SpendingStore {
       cols.map((c) => `old.${c} is not new.${c}`).join(" or ")
     this.db.$client.exec(`
       create temp table if not exists dirty_months (month text primary key);
+      create temp trigger if not exists dues_budget_scope after update of scope on main.budgets
+        when old.scope is not new.scope begin
+        ${note("select substr(occurred_on,1,7) as m from main.entries where budget_id=new.id")} end;
       create temp trigger if not exists dues_entries_ins after insert on main.entries begin
         ${value("new.occurred_on")} end;
       create temp trigger if not exists dues_entries_upd after update of ${entryCols.join(", ")} on main.entries
@@ -5168,8 +5237,14 @@ export class SpendingStore {
       // Stream lightweight columns in exact `entries_order_idx` descending
       // order so multi-split entries stay contiguous and we never allocate
       // full `Entry` objects or run `entryTitle()` regexes for 250k+ rows.
+      const everyday = new Set(
+        this.ledger
+          .listBudgets()
+          .filter((b) => b.scope === "everyday")
+          .map((b) => b.id)
+      )
       this.monthStreamStmt ??= this.db.$client.prepare(
-        `select e.id as id, e.occurred_on as occurredOn,
+        `select e.id as id, e.budget_id as budgetId, e.occurred_on as occurredOn,
                 e.amount_minor as amountMinor, e.currency as currency,
                 e.description as description, e.mcc as mcc, e.payee as payee,
                 s.amount_minor as splitAmount, s.purpose as purpose,
@@ -5182,6 +5257,7 @@ export class SpendingStore {
           order by e.occurred_on desc, coalesce(e.occurred_at, '') desc, e.created_at desc, e.id desc`
       )
       type StreamRow = {
+        budgetId: string | null
         id: string
         occurredOn: IsoDate
         amountMinor: number
@@ -5345,7 +5421,12 @@ export class SpendingStore {
           const t = bucket(curMonth)
           const out = -value
           const category = row.categoryId ?? "uncategorized"
-          switch (row.purpose) {
+          const everydaySub =
+            row.purpose === "subscription" &&
+            !row.paymentId &&
+            row.budgetId &&
+            everyday.has(row.budgetId)
+          switch (everydaySub ? "spend" : row.purpose) {
             case "spend":
             case "fee":
               t.everydayMinor += out
@@ -5798,6 +5879,20 @@ export class SpendingStore {
     return charges.filter((c) => !returned.has(c.id))
   }
 
+  budgetPage(
+    q: { month: string; budgetId: string; offset: number; limit: number },
+    today: IsoDate,
+    convert: Convert
+  ) {
+    const items: BudgetItem[] = []
+    this.budgetMonth(q.month, today, convert, undefined, { ...q, items })
+    const end = q.offset + q.limit
+    return {
+      items: items.slice(q.offset, end),
+      next: end < items.length ? end : null,
+    }
+  }
+
   /**
    * One month of budgets, cached per `(budgetRevision, dataVersion, ratesVersion, month, today)`
    * in a bounded 24-entry LRU. On cache miss it reads only the calendar month
@@ -5808,14 +5903,22 @@ export class SpendingStore {
     month: string,
     today: IsoDate,
     convert: Convert,
-    ratesVersion?: number
+    ratesVersion?: number,
+    detail?: {
+      budgetId: string
+      items: BudgetItem[]
+      offset: number
+      limit: number
+    }
   ): BudgetMonth {
     const spied =
       this.listEntries !== SpendingStore.prototype.listEntries ||
       this.budgetPayments !== SpendingStore.prototype.budgetPayments ||
       this.allocatedAmong !== SpendingStore.prototype.allocatedAmong
     const rev =
-      !spied && ratesVersion !== undefined ? this.budgetVersion() : null
+      !detail && !spied && ratesVersion !== undefined
+        ? this.budgetVersion()
+        : null
     const cacheKey = rev !== null ? `${ratesVersion}|${month}|${today}` : null
     if (rev !== null && this.budgetCacheRev !== rev) {
       this.budgetCache.clear()
@@ -5918,6 +6021,11 @@ export class SpendingStore {
       }
     }
     const result = budgetMonth({
+      onItem: detail
+        ? (id, item) => {
+            if (id === detail.budgetId) detail.items.push(item)
+          }
+        : undefined,
       month,
       budgets,
       today,
@@ -5931,6 +6039,18 @@ export class SpendingStore {
         : undefined,
       convert,
     })
+    if (detail) {
+      detail.items.sort(
+        (a, b) => b.day.localeCompare(a.day) || a.id.localeCompare(b.id)
+      )
+      const byId = new Map(lines.map((e) => [e.id, e]))
+      for (const item of detail.items.slice(
+        detail.offset,
+        detail.offset + detail.limit
+      )) {
+        if (item.target === "entry") item.title = entryTitle(byId.get(item.id)!)
+      }
+    }
     if (lazyTitle && result.outside.some((o) => o.target === "entry")) {
       const entryById = new Map(lines.map((e) => [e.id, e]))
       for (const o of result.outside) {

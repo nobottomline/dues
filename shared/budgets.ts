@@ -599,6 +599,12 @@ export type OutsideCharge = {
   renews: ProbableRenewal | null
 }
 
+export type BudgetItem = Pick<
+  OutsideCharge,
+  "target" | "id" | "day" | "title" | "amountMinor" | "currency" | "kind"
+> & { valueMinor: number | null }
+export type BudgetPage = { items: BudgetItem[]; next: number | null }
+
 export type BudgetUsage = {
   budget: Budget
   /** The period shown: the running one in the current month. */
@@ -764,6 +770,7 @@ export function budgetWindow(
  * takes it either way.
  */
 export function budgetMonth(input: {
+  onItem?: (budgetId: string, item: BudgetItem) => void
   month: string
   budgets: Budget[]
   today: IsoDate
@@ -1003,6 +1010,12 @@ export function budgetMonth(input: {
       u.budget.currency,
       money.day
     )
+    input.onItem?.(u.budget.id, {
+      ...target,
+      ...money,
+      kind: charge.kind,
+      valueMinor: value,
+    })
     if (value === null) u.missingRates += 1
     else u.spentMinor += value
   }

@@ -665,6 +665,7 @@ export const entries = sqliteTable(
     handMethodId: text("hand_method_id"),
     handMerchantMinor: integer("hand_merchant_minor"),
     handMerchantCurrency: text("hand_merchant_currency"),
+    repeatDays: integer("repeat_days"),
     /** The budget the owner assigned this line to; null decides by rules. */
     budgetId: text("budget_id").references(() => budgets.id, {
       onDelete: "restrict",
@@ -676,6 +677,9 @@ export const entries = sqliteTable(
     ...timestamps,
   },
   (t) => [
+    index("entries_repeat_idx")
+      .on(t.repeatDays)
+      .where(sql`${t.repeatDays} is not null`),
     uniqueIndex("entries_account_fingerprint_unique").on(
       t.accountId,
       t.fingerprint

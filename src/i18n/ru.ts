@@ -38,6 +38,8 @@ export const ru: Messages = {
   "spending.noSpending": "В этом месяце повседневных трат нет.",
   "spending.operations": "Операции",
   "spending.search": "Поиск по операциям",
+  "spending.repeatDays": "Интервал напоминаний в днях",
+  "spending.repeatOff": "Оставьте поле пустым, чтобы отключить напоминания.",
   "spending.noOperations": "Здесь пусто.",
   "spending.filter.all": "Все",
   "spending.filter.spend": "Траты",
@@ -109,8 +111,7 @@ export const ru: Messages = {
   "budget.left": "Осталось",
   "budget.over": "Перерасход",
   "budget.received": "Получено от {party}",
-  "budget.leftOutCount":
-    "{count, plural, one {# не учитывается} few {# не учитываются} many {# не учитываются} other {# не учитываются}}",
+  "budget.leftOutCount": "Исключено из бюджетов · {count}",
   "budget.paidBackCount":
     "{count, plural, one {# возмещается отдельно} few {# возмещаются отдельно} many {# возмещаются отдельно} other {# возмещаются отдельно}}",
   "budget.missingRates":

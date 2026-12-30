@@ -218,6 +218,13 @@
       "when": 1797624947033,
       "tag": "0030_top_up_credit",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1798666084859,
+      "tag": "0031_entry_repeat_days",
+      "breakpoints": true
     }
   ]
 }

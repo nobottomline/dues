@@ -37,6 +37,8 @@ const messages: Messages = {
   "spending.noSpending": "Nenhum gasto do dia a dia neste mês.",
   "spending.operations": "Operações",
   "spending.search": "Buscar operações",
+  "spending.repeatDays": "Intervalo entre lembretes em dias",
+  "spending.repeatOff": "Deixe em branco para desativar os lembretes.",
   "spending.noOperations": "Nada aqui.",
   "spending.filter.all": "Todas",
   "spending.filter.spend": "Gastos",
@@ -114,8 +116,7 @@ const messages: Messages = {
   "budget.left": "Resta",
   "budget.over": "Excedido em",
   "budget.received": "Recebido de {party}",
-  "budget.leftOutCount":
-    "{count, plural, one {# fora} many {# fora} other {# fora}}",
+  "budget.leftOutCount": "Fora dos orçamentos · {count}",
   "budget.paidBackCount":
     "{count, plural, one {# reembolsado à parte} many {# reembolsados à parte} other {# reembolsados à parte}}",
   "budget.missingRates":

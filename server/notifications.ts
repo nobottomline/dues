@@ -927,6 +927,7 @@ export class Notifier {
       if (!view) continue
       asOf.set(choice.id, view.asOf)
       const due = remindersFor({
+        debits: ledger.spending.repeatingDebits(),
         asOf: view.asOf,
         summaries: view.summaries,
         accounts: ledger.store.listAccounts(),

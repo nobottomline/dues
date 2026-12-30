@@ -36,6 +36,7 @@ import {
 } from "../shared/spending"
 import {
   categoryInput,
+  budgetItemsQuery,
   operationsQuery,
   paymentsFilter,
   paymentsLookupQuery,
@@ -327,6 +328,17 @@ export const OPERATIONS: readonly Operation[] = [
     description:
       "Everyday spending, subscriptions, income, transfers and money paid back for a month, its year or all time, by category and by month. Transfers between own accounts never count as spending. `budgets.outside` lists the month's charges no budget counts; one with `renews` looks like a renewal of that account nobody recorded: once the owner confirms it, record the payment on the line's day in its amount and currency, with `methodId` as `renews` gives it (null included), and the two are matched. If it is an ordinary purchase, say so with classify_operation.",
     query: spendingQuery,
+  },
+  {
+    id: "list_budget_items",
+    method: "GET",
+    path: "/spending/budget-items",
+    scopes: READ,
+    tag: "Spending",
+    summary: "Payments in a budget period",
+    description:
+      "Charges and refunds in the period shown for this month. valueMinor is in the budget currency, null for missing rates. Pass next as offset for more.",
+    query: budgetItemsQuery,
   },
   {
     id: "list_operations",

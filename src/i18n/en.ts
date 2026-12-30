@@ -37,6 +37,8 @@ export const en = {
   "spending.noSpending": "No everyday spending this month.",
   "spending.operations": "Operations",
   "spending.search": "Search operations",
+  "spending.repeatDays": "Reminder interval in days",
+  "spending.repeatOff": "Leave blank to turn reminders off.",
   "spending.noOperations": "Nothing here.",
   "spending.filter.all": "All",
   "spending.filter.spend": "Spending",
@@ -113,7 +115,7 @@ export const en = {
   "budget.left": "Left",
   "budget.over": "Over by",
   "budget.received": "Received from {party}",
-  "budget.leftOutCount": "{count, plural, one {# left out} other {# left out}}",
+  "budget.leftOutCount": "Excluded from budgets · {count}",
   "budget.paidBackCount":
     "{count, plural, one {# paid back separately} other {# paid back separately}}",
   "budget.missingRates":

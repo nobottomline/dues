@@ -70,7 +70,9 @@ export function digestMessage(input: {
         renewal: r.renewal,
         workspace: g.workspaceName,
         url: new URL(
-          `/services/${encodeURIComponent(r.serviceId)}?w=${encodeURIComponent(g.workspaceId)}`,
+          r.spending
+            ? `/spending?w=${encodeURIComponent(g.workspaceId)}`
+            : `/services/${encodeURIComponent(r.serviceId)}?w=${encodeURIComponent(g.workspaceId)}`,
           origin
         ).href,
       }))

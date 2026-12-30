@@ -282,3 +282,15 @@ export function minDate(a: IsoDate, b: IsoDate): IsoDate {
 export function maxDate(a: IsoDate, b: IsoDate): IsoDate {
   return a > b ? a : b
 }
+
+/** First recurrence on or after the workspace day, excluding the original debit. */
+export function nextDebit(
+  day: IsoDate,
+  interval: number,
+  asOf: IsoDate
+): IsoDate {
+  return addDays(
+    day,
+    Math.max(1, Math.ceil(diffDays(day, asOf) / interval)) * interval
+  )
+}

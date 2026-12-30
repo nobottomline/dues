@@ -1,3 +1,4 @@
+import { remindersFor, digestFor } from "../shared/notify"
 import { eq } from "drizzle-orm"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { BudgetPayment } from "../shared/budgets"
@@ -70,6 +71,112 @@ describe("a month of budgets on part of the ledger", () => {
     const key = (await spending.previewImport(file)).groups[0].key
     await spending.commitImport(file, "s.csv", { [key]: card })
   }
+
+  it("keeps a repeating bank debit in everyday spending without a ledger payment", () => {
+    const budget = store.createBudget({
+      name: "Daily",
+      scope: "everyday",
+      currencies: [],
+      partyId: null,
+      currency: "RUB",
+      amountMinor: 200000,
+      fromMonth: "2026-12",
+    })
+    const debit = line({
+      occurredOn: "2026-12-28",
+      purpose: "subscription",
+      budgetId: budget.id,
+    })
+    const view = () =>
+      spending.view({
+        month: "2026-12",
+        range: "month",
+        currency: "RUB",
+        today: "2026-12-31",
+        convert,
+        ratesVersion: 1,
+      })
+    expect(view().totals).toMatchObject({
+      everydayMinor: 50000,
+      subscriptionsMinor: 0,
+    })
+    const filtered = (category: string | null) =>
+      spending.operations({
+        from: "2026-12-01",
+        to: "2027-01-01",
+        filter: "spend",
+        query: "",
+        category,
+        cursor: null,
+        limit: 10,
+      })
+    expect(filtered("uncategorized").items.map((e) => e.id)).toEqual([debit.id])
+    expect(filtered(null).total).toBe(1)
+    store.updateBudget(budget.id, { scope: "manual" })
+    expect(filtered(null)).toMatchObject({ total: 0, items: [] })
+    expect(view().totals).toMatchObject({
+      everydayMinor: 0,
+      subscriptionsMinor: 50000,
+    })
+    store.updateBudget(budget.id, { scope: "everyday" })
+    expect(filtered(null).total).toBe(1)
+    expect(spending.repeatingDebits()).toEqual([])
+    spending.classifyEntry(debit.id, {
+      purpose: "subscription",
+      repeatDays: 30,
+      remember: "no",
+    })
+    const due = (asOf: string) =>
+      remindersFor({
+        asOf,
+        accounts: [],
+        summaries: [],
+        services: [],
+        debits: spending.repeatingDebits(),
+        prefs: { leadDays: 3, onTheDay: true, overdue: true },
+      })
+    expect(due("2027-01-23")).toEqual([])
+    expect(due("2027-01-24")).toMatchObject([
+      { kind: "upcoming", dueOn: "2027-01-27", amountMinor: 50000 },
+    ])
+    expect(due("2027-01-27")).toMatchObject([{ kind: "today" }])
+    expect(due("2027-02-26")).toMatchObject([{ kind: "today" }])
+    expect(
+      digestFor({
+        groups: [
+          {
+            workspaceId: "w",
+            workspaceName: "Home",
+            reminders: due("2027-01-27"),
+          },
+        ],
+        asOf: () => "2027-01-27",
+        locale: "en",
+        details: true,
+      })?.url
+    ).toBe("/spending?w=w")
+    expect(store.listPayments()).toHaveLength(0)
+    line({
+      occurredOn: "2026-12-29",
+      purpose: "refund",
+      amountMinor: 1000,
+      budgetId: budget.id,
+    })
+    const page = (offset: number) =>
+      spending.budgetPage(
+        { budgetId: budget.id, month: "2026-12", offset, limit: 1 },
+        "2026-12-31",
+        convert
+      )
+    expect(page(0)).toMatchObject({ items: [{ valueMinor: -1000 }], next: 1 })
+    expect(page(1)).toMatchObject({
+      items: [{ valueMinor: 50000, kind: "subscription", title: "Coffee" }],
+      next: null,
+    })
+    expect(view().budgets?.usage[0].spentMinor).toBe(49000)
+    spending.classifyEntry(debit.id, { purpose: "spend", remember: "no" })
+    expect(due("2027-01-27")).toEqual([])
+  })
 
   /** The month as computed before: from every payment of the ledger. */
   function fromWholeLedger(month: string, today = "2026-12-04") {

@@ -37,6 +37,8 @@ const messages: Messages = {
   "spending.noSpending": "今月の日常の支出はありません。",
   "spending.operations": "取引明細",
   "spending.search": "明細を検索",
+  "spending.repeatDays": "リマインダーの間隔（日）",
+  "spending.repeatOff": "空欄にするとリマインダーがオフになります。",
   "spending.noOperations": "明細がありません。",
   "spending.filter.all": "すべて",
   "spending.filter.spend": "支出",
@@ -109,7 +111,7 @@ const messages: Messages = {
   "budget.left": "残り",
   "budget.over": "超過",
   "budget.received": "{party}から受け取り",
-  "budget.leftOutCount": "{count, plural, other {#件を除外}}",
+  "budget.leftOutCount": "予算の対象外 · {count}",
   "budget.paidBackCount": "{count, plural, other {#件は別途精算}}",
   "budget.missingRates":
     "{count, plural, other {#件の引き落としに}}まだ為替レートがありません",

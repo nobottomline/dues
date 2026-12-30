@@ -36,6 +36,8 @@ const messages: Messages = {
   "spending.noSpending": "Цього місяця немає щоденних витрат.",
   "spending.operations": "Операції",
   "spending.search": "Пошук операцій",
+  "spending.repeatDays": "Інтервал нагадувань у днях",
+  "spending.repeatOff": "Залиште поле порожнім, щоб вимкнути нагадування.",
   "spending.noOperations": "Тут поки нічого немає.",
   "spending.filter.all": "Усі",
   "spending.filter.spend": "Витрати",
@@ -110,8 +112,7 @@ const messages: Messages = {
   "budget.left": "Залишилося",
   "budget.over": "Перевитрата",
   "budget.received": "Отримано від {party}",
-  "budget.leftOutCount":
-    "{count, plural, one {# не враховується} few {# не враховуються} many {# не враховуються} other {# не враховуються}}",
+  "budget.leftOutCount": "Виключено з бюджетів · {count}",
   "budget.paidBackCount":
     "{count, plural, one {# повертають окремо} few {# повертають окремо} many {# повертають окремо} other {# повертають окремо}}",
   "budget.missingRates":

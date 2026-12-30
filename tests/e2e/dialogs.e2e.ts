@@ -508,11 +508,14 @@ test("a dialog's actions fit a phone in every language", async ({ page }) => {
     {
       name: "budget",
       path: "/spending",
-      open: () =>
-        page
-          .getByText(new RegExp(`^${budgetName}`))
-          .first()
-          .click(),
+      open: async () => {
+        const row = page
+          .getByRole("listitem")
+          .filter({ hasText: budgetName })
+          .last()
+        await row.getByRole("button", { name: new RegExp(budgetName) }).click()
+        await row.locator("button:not([aria-expanded])").first().click()
+      },
     },
   ]
   try {

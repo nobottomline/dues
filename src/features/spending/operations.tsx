@@ -308,10 +308,12 @@ export function Operations({
               onClick={onClearCategory}
               className="rounded-full border border-transparent bg-brand/10 px-2.5 py-1 text-[12px] text-brand transition-colors outline-none hover:bg-brand/15 focus-visible:ring-3 focus-visible:ring-ring/40"
             >
-              {byId.get(category)?.name ??
-                t(
-                  `category.${byId.get(category)?.key ?? "other"}` as MessageKey
-                )}{" "}
+              {category === "uncategorized"
+                ? t("spending.uncategorized")
+                : (byId.get(category)?.name ??
+                  t(
+                    `category.${byId.get(category)?.key ?? "other"}` as MessageKey
+                  ))}{" "}
               ×
             </button>
           )}

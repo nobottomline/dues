@@ -677,6 +677,16 @@ export const moneyAccountPatch = schema(() =>
 
 export const entryClassifyInput = schema(() =>
   z.object({
+    repeatDays: z
+      .number()
+      .int()
+      .min(1)
+      .max(3650)
+      .nullable()
+      .optional()
+      .describe(
+        "Days between reminders for an unmatched subscription debit. Null stops them."
+      ),
     purpose: z.enum(SPLIT_PURPOSES),
     categoryId: z.string().nullable().optional(),
     partyId: z.string().nullable().optional(),
@@ -869,6 +879,7 @@ export type Entry = {
   /** The budget the owner assigned the line to; null lets rules decide. */
   budgetId: string | null
   /** Left out of every budget. */
+  repeatDays?: number | null
   offBudget: boolean
   splits: Split[]
 }
@@ -922,6 +933,7 @@ type Convert = (
  * not counted twice.
  */
 export function spendingByMonth(input: {
+  everydayBudgetIds?: ReadonlySet<string>
   entries: Entry[]
   /** Paid subscription payments: id, day, amount, currency, kind. */
   payments: {
@@ -983,7 +995,12 @@ export function spendingByMonth(input: {
       // Outflows are negative; spending totals are positive numbers.
       const out = -value
       const category = split.categoryId ?? "uncategorized"
-      switch (split.purpose) {
+      const everyday =
+        split.purpose === "subscription" &&
+        !split.paymentId &&
+        entry.budgetId &&
+        input.everydayBudgetIds?.has(entry.budgetId)
+      switch (everyday ? "spend" : split.purpose) {
         case "spend":
         case "fee":
           t.everydayMinor += out

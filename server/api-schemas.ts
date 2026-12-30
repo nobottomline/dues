@@ -22,6 +22,18 @@ export const spendingQuery = z.object({
     .describe("Currency for the totals (ISO 4217). Defaults to the ledger's."),
 })
 
+export const budgetItemsQuery = z.object({
+  month,
+  budgetId: z.string().min(1).max(200),
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(0),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+})
+
 export const operationsQuery = z.object({
   month: month.optional(),
   range,

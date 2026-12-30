@@ -1796,6 +1796,21 @@ can reach). Better Auth's own errors are read by their codes
 allows (`TEXT_MAX`, `SPENDING_TEXT_MAX`), and so does a picker's search
 where typing adds an entry, so a long name is not refused after it is typed.
 
+**Recurring bank debits.** An unmatched subscription split explicitly
+assigned to an everyday budget keeps its subscription label and is also
+searchable under spending. Its amount enters everyday totals only. Linking
+a ledger payment restores the ordinary matched-payment rules. An optional
+interval on the bank entry schedules reminders from the original debit
+in workspace calendar days. Each scheduled date has its own delivery key.
+Only posted, unmatched subscription debits on open accounts qualify. No
+payment or Overview renewal is inferred from a reminder. Clear the interval
+on the original debit to stop the series.
+
+**Budget details.** The period total and its pages share the same charge
+resolver, including split shares, matched payments, refunds and missing
+rates. Detail requests collect only the requested budget's contributions
+before paging them. The cached monthly summary never holds the list.
+
 **A budget's month is a period with a start and an end of its own.**
 Allowances and salaries rarely arrive on the 1st, and until the new money
 comes, spending is paid from the old. Each amount row names the day its

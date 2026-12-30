@@ -37,6 +37,8 @@ const messages: Messages = {
   "spending.noSpending": "Bu ay günlük harcama yok.",
   "spending.operations": "İşlemler",
   "spending.search": "İşlemlerde ara",
+  "spending.repeatDays": "Hatırlatma aralığı (gün)",
+  "spending.repeatOff": "Hatırlatmaları kapatmak için boş bırakın.",
   "spending.noOperations": "Burada henüz bir şey yok.",
   "spending.filter.all": "Tümü",
   "spending.filter.spend": "Harcamalar",
@@ -110,7 +112,7 @@ const messages: Messages = {
   "budget.left": "Kalan",
   "budget.over": "Aşım",
   "budget.received": "{party} tarafından alınan",
-  "budget.leftOutCount": "{count, plural, one {# hariç} other {# hariç}}",
+  "budget.leftOutCount": "Bütçe dışında · {count}",
   "budget.paidBackCount":
     "{count, plural, one {# ayrıca geri ödeniyor} other {# ayrıca geri ödeniyor}}",
   "budget.missingRates":
