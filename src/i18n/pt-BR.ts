@@ -964,6 +964,8 @@ const messages: Messages = {
     "Um orçamento guarda no máximo {count, plural, one {# mês} many {# meses} other {# meses}} que terminam antes.",
   "error.budgetNoPeriod":
     "O orçamento não tem período em {month} para terminar. Dê primeiro um valor para esse mês.",
+  "error.repeatDebit":
+    "Só é possível criar lembretes para cobranças de assinaturas sem pagamento vinculado.",
   "error.offBudget":
     "Uma cobrança deixada fora dos orçamentos não pode contar para um deles.",
   "error.paidBackBudget":

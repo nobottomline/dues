@@ -965,6 +965,8 @@ export const en = {
     "A budget keeps at most {count, plural, one {# month} other {# months}} that end early.",
   "error.budgetNoPeriod":
     "The budget has no period in {month} to end. Give that month an amount first.",
+  "error.repeatDebit":
+    "Set a reminder only for a subscription charge with no linked payment.",
   "error.offBudget": "A charge left out of budgets can’t count toward one.",
   "error.paidBackBudget":
     "A charge someone pays back doesn’t count toward a budget.",

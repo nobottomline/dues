@@ -980,6 +980,8 @@ const messages: Messages = {
     "Un budget garde au plus {count, plural, one {# mois} many {# mois} other {# mois}} qui se terminent plus tôt.",
   "error.budgetNoPeriod":
     "Le budget n’a pas de période en {month} à terminer. Donnez d’abord un montant à ce mois.",
+  "error.repeatDebit":
+    "Seuls les prélèvements d’abonnement sans paiement associé peuvent faire l’objet d’un rappel.",
   "error.offBudget":
     "Un débit exclu des budgets ne peut pas compter pour l’un d’eux.",
   "error.paidBackBudget":

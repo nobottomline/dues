@@ -858,6 +858,7 @@ const messages: Messages = {
     "一个预算最多保留 {count, plural, other {# 个}}提前结束的月份。",
   "error.budgetNoPeriod":
     "此预算在{month}没有可结束的周期。请先为该月设置金额。",
+  "error.repeatDebit": "只能为未关联付款的订阅扣款设置提醒。",
   "error.offBudget": "排除在预算之外的扣款不能计入预算。",
   "error.paidBackBudget": "有人回款的扣款不计入任何预算。",
   "error.balanceTopUp": "充值用于增加余额，不能从余额支付。",

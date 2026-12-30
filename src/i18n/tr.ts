@@ -957,6 +957,8 @@ const messages: Messages = {
     "Bir bütçe erken biten en fazla {count, plural, one {# ay} other {# ay}} tutar.",
   "error.budgetNoPeriod":
     "Bütçenin {month} içinde bitirilecek bir dönemi yok. Önce o aya bir tutar verin.",
+  "error.repeatDebit":
+    "Yalnızca bir ödemeye bağlanmamış abonelik ücretleri için hatırlatıcı ayarlayabilirsiniz.",
   "error.offBudget":
     "Bütçelerin dışında bırakılan bir çekim bir bütçeye sayılamaz.",
   "error.paidBackBudget":

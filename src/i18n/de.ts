@@ -973,6 +973,8 @@ const messages: Messages = {
     "Ein Budget behält höchstens {count, plural, one {# Monat} other {# Monate}}, die früher enden.",
   "error.budgetNoPeriod":
     "Das Budget hat im {month} keinen Zeitraum, der enden könnte. Gib diesem Monat zuerst einen Betrag.",
+  "error.repeatDebit":
+    "Erinnerungen sind nur für Abo-Abbuchungen ohne verknüpfte Zahlung möglich.",
   "error.offBudget":
     "Eine Abbuchung, die von Budgets ausgenommen ist, kann nicht für eines zählen.",
   "error.paidBackBudget":

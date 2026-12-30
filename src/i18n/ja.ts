@@ -952,6 +952,8 @@ const messages: Messages = {
     "早く終わる月は、1つの予算につき{count, plural, other {#か月}}までです。",
   "error.budgetNoPeriod":
     "この予算には{month}に終了できる期間がありません。先にその月の金額を設定してください。",
+  "error.repeatDebit":
+    "リマインダーを設定できるのは、支払いが紐づいていないサブスクリプションの引き落としのみです。",
   "error.offBudget": "予算から除外した引き落としは、予算に含められません。",
   "error.paidBackBudget": "誰かが精算する引き落としは、予算に含まれません。",
   "error.balanceTopUp": "チャージは残高を増やすため、残高からは支払えません。",

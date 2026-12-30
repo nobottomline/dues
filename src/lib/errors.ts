@@ -116,6 +116,7 @@ export const SERVER_MESSAGES: Record<string, MessageKey> = {
   "This payment is not this line's charge": "error.changedMeanwhile",
   "Only a whole posted line can be a payment's charge": "error.wholeLine",
   // Budgets and cards
+  "Only unmatched subscription debits can repeat": "error.repeatDebit",
   "A charge left out of budgets cannot count toward one": "error.offBudget",
   "A charge someone pays back counts toward no budget": "error.paidBackBudget",
   "A top-up adds to the balance; it cannot be paid from it":

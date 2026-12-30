@@ -975,6 +975,8 @@ const messages: Messages = {
     "Un presupuesto guarda como máximo {count, plural, one {# mes} many {# meses} other {# meses}} que terminan antes.",
   "error.budgetNoPeriod":
     "El presupuesto no tiene un periodo en {month} que terminar. Primero dale un importe a ese mes.",
+  "error.repeatDebit":
+    "Solo puedes programar avisos para cargos de suscripción sin un pago vinculado.",
   "error.offBudget":
     "Un cargo excluido de los presupuestos no puede contar para uno.",
   "error.paidBackBudget":
